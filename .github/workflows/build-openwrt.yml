@@ -168,6 +168,8 @@ jobs:
       #   - GitHub release 比模板新时，下载 tarball、计算 SHA-256 并严格验证 Makefile 字段
       - name: 更新 Go 工具链、Tailscale 和 NetBird
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -Eeuo pipefail
 
@@ -262,18 +264,40 @@ jobs:
             local normalized
 
             [ -n "$raw_version" ] || return 0
+
+            # toolchain 的 default / local 不是版本要求
+            if [ "$directive" = "toolchain" ] && \
+               { [ "$raw_version" = "default" ] || [ "$raw_version" = "local" ]; }; then
+              echo "$project 的 toolchain 指令为 $raw_version（非版本要求，跳过）"
+              return 0
+            fi
+
             normalized="$(normalize_go_version "$raw_version")"
             echo "$project 的 $directive 要求：$raw_version（按 $normalized 校验）"
             REQUIRED_GO_VERSION="$(printf '%s\n' "$REQUIRED_GO_VERSION" "$normalized" | sort -V | tail -n 1)"
           }
 
           echo "========== 获取 ImmortalWrt packages（仅一次） =========="
-          git clone \
-            --depth 1 \
-            --branch master \
-            --single-branch \
-            https://github.com/immortalwrt/packages.git \
-            "$TMP_DIR/packages"
+          CLONE_OK=0
+          for i in 1 2 3; do
+            echo "clone 尝试 $i ..."
+            if git clone \
+                 --depth 1 \
+                 --branch master \
+                 --single-branch \
+                 https://github.com/immortalwrt/packages.git \
+                 "$TMP_DIR/packages"; then
+              CLONE_OK=1
+              break
+            fi
+            echo "clone 失败，第 $i 次重试"
+            rm -rf -- "$TMP_DIR/packages"
+            sleep 5
+          done
+          if [ "$CLONE_OK" != "1" ] || [ ! -f "$TMP_DIR/packages/.git/HEAD" ]; then
+            echo "错误：无法 clone immortalwrt/packages"
+            exit 1
+          fi
 
           SRC="$TMP_DIR/packages"
           GO_SRC="$SRC/lang/golang"
@@ -298,7 +322,7 @@ jobs:
           fi
           echo "packages master 默认 Go 主次版本：$GO_DEFAULT_VERSION"
 
-          echo "========== 获取 Tailscale 最新稳定版本并检查 Makefile =========="
+          echo "========== 获取 Tailscale / NetBird 最新稳定版本并检查 Makefile =========="
           update_release_package() {
             local display_name="$1"
             local repository="$2"
@@ -320,6 +344,7 @@ jobs:
             latest_version="$(
               curl -fsSL --retry 3 --retry-delay 2 \
                 -H 'Accept: application/vnd.github+json' \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
                 "$api_url" \
                 | jq -er '.tag_name | strings | select(test("^v?[0-9]+\\.[0-9]+\\.[0-9]+$"))' \
                 | sed 's/^v//'
@@ -521,6 +546,11 @@ jobs:
           grep -E '^(PKG_NAME|PKG_VERSION|PKG_HASH|PKG_SOURCE|PKG_SOURCE_URL):=' \
             feeds/packages/net/netbird/Makefile
 
+          # 供后续 release 步骤使用
+          echo "SELECTED_GO_VERSION=${SELECTED_GO_VERSION}" >> "$GITHUB_ENV"
+          echo "FINAL_TS_VERSION=${FINAL_TS_VERSION}" >> "$GITHUB_ENV"
+          echo "FINAL_NB_VERSION=${FINAL_NB_VERSION}" >> "$GITHUB_ENV"
+
           echo "========== 更新完成 =========="
           echo "packages commit：$PACKAGES_COMMIT"
           echo "Go：$SELECTED_GO_VERSION"
@@ -589,18 +619,22 @@ jobs:
           fi
 
           echo "========== 修改前 =========="
-          grep -n 'download-ci-llvm' "$RUST_MAKEFILE" || true
+          grep -n 'download-ci-llvm' "$RUST_MAKEFILE" || echo "  (无匹配)"
 
-          # 强制设为 false，无论原来是 true 还是其他值
-          sed -i 's|--set=llvm\.download-ci-llvm=.*|--set=llvm.download-ci-llvm=false|' "$RUST_MAKEFILE"
+          # 只把 true 替换为 false，保留行尾反斜杠和同行其他参数
+          # 兼容 --set=llvm.download-ci-llvm=true / = true / = true（多空格）等写法
+          sed -i -E 's/(llvm\.download-ci-llvm[[:space:]]*=[[:space:]]*)true/\1false/g' "$RUST_MAKEFILE"
 
           echo "========== 修改后 =========="
-          grep -n 'download-ci-llvm' "$RUST_MAKEFILE" || true
+          grep -n 'download-ci-llvm' "$RUST_MAKEFILE" || echo "  (无匹配)"
 
-          # 确保修改生效
-          grep -q -- '--set=llvm.download-ci-llvm=false' "$RUST_MAKEFILE"
+          # 验证：不再存在 llvm.download-ci-llvm=true（若原 Makefile 无此字段或已是 false，也通过）
+          if grep -qE 'llvm\.download-ci-llvm[[:space:]]*=[[:space:]]*true' "$RUST_MAKEFILE"; then
+            echo "错误：仍存在 llvm.download-ci-llvm=true，修改失败"
+            exit 1
+          fi
 
-          echo "Rust Makefile 修改完成，已禁用 CI LLVM 下载"
+          echo "Rust CI LLVM 下载已禁用（或原本即未启用）"
 
       # 12. 安装 feeds
       - name: 安装 feeds
@@ -650,7 +684,13 @@ jobs:
           cd openwrt
 
           make defconfig
-          make download -j8
+
+          DL_JOBS="$(nproc)"
+          if [ "$DL_JOBS" -gt 8 ]; then
+            DL_JOBS=8
+          fi
+          echo "download 并发数：$DL_JOBS"
+          make download -j"$DL_JOBS"
 
           echo "========== 清理明确无效的零字节文件 =========="
           if [ -d dl ]; then
@@ -690,7 +730,8 @@ jobs:
 
           if grep -q '^CONFIG_TARGET.*DEVICE.*=y' .config; then
             grep '^CONFIG_TARGET.*DEVICE.*=y' .config \
-              | sed -r 's/.*DEVICE_(.*)=y/\1/' > DEVICE_NAME
+              | sed -r 's/.*DEVICE_(.*)=y/\1/' \
+              | head -n 1 > DEVICE_NAME
           else
             echo "错误：.config 中没有找到设备配置"
             exit 1
@@ -751,7 +792,8 @@ jobs:
           echo "========== 将 packages 目录归档 =========="
           tar -czf packages.tar.gz packages
           test -s packages.tar.gz
-          tar -tzf packages.tar.gz >/dev/null
+          # 严格校验归档完整性：实际解压丢弃到 /dev/null
+          tar -xzf packages.tar.gz -O >/dev/null
 
           echo "归档完成：$PWD/packages.tar.gz"
           echo "归档大小：$(du -h packages.tar.gz | awk '{print $1}')"
@@ -770,7 +812,7 @@ jobs:
           name: OpenWrt_firmware${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
           path: ${{ env.FIRMWARE }}
 
-      # 21. 生成发布标签
+      # 21. 生成发布标签与 Release 说明
       - name: 生成发布标签
         id: tag
         if: success() && env.UPLOAD_RELEASE == 'true' && steps.organize.outputs.status == 'success'
@@ -780,7 +822,19 @@ jobs:
 
           echo "release_tag=$(date +"%Y.%m.%d-%H%M%S")" >> "$GITHUB_OUTPUT"
 
-          touch release.txt
+          # 使用 echo 分行写入，避免 heredoc 缩进问题
+          {
+            echo "ImmortalWrt ${REPO_BRANCH} 自动构建"
+            echo "============================"
+            echo ""
+            echo "- 构建时间: $(date '+%Y-%m-%d %H:%M:%S %Z')"
+            echo "- Go 工具链: ${SELECTED_GO_VERSION:-unknown}"
+            echo "- Tailscale: ${FINAL_TS_VERSION:-unknown}"
+            echo "- NetBird: ${FINAL_NB_VERSION:-unknown}"
+          } > release.txt
+
+          echo "========== Release 说明 =========="
+          cat release.txt
 
           echo "status=success" >> "$GITHUB_OUTPUT"
 
