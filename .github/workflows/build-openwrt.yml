@@ -61,7 +61,7 @@ jobs:
         run: |
           echo -e "\e[1;32m警告⚠\e[0m"
           echo -e "\e[1;32m分配的服务器性能有限，若选择的插件过多，务必注意CPU性能！\e[0m"
-          echo -e "\e[1;32m已知CPU型号（降序）：6975P-C，9V74，8573C，7763，8370C，8272CL，8171M，E5-2673 \n\e[0m"
+          echo -e "\e[1;32m已知CPU型号（降序）：9V74，8573C，7763，8370C，8272CL，8171M，E5-2673 \n\e[0m"
 
           echo -e "--------------------------\e[1;32mCPU信息\e[0m--------------------------"
           CPU_SOCKETS="$(awk -F: '/^physical id[[:space:]]*:/ {
@@ -236,12 +236,15 @@ jobs:
           echo "默认 Go 版本：$GO_DEFAULT_VERSION"
           echo "正式 Go 版本：$GO_ACTUAL_VERSION"
 
+          # 只校验主次版本，允许补丁号随上游更新
           if [ "$GO_DEFAULT_VERSION" != "1.27" ] ||
              [ "$GO_MAJOR_MINOR" != "1.27" ] ||
-             [ "$GO_PATCH" != "3" ]; then
-            echo "错误：官方 Go 工具链不是预期的 1.27.3"
+             [ -z "$GO_PATCH" ]; then
+            echo "错误：官方 Go 工具链主版本不是预期的 1.27.x"
             exit 1
           fi
+
+          echo "Go 工具链校验通过（1.27.x，当前补丁号：$GO_PATCH）"
 
           echo "========== 检查 Tailscale =========="
 
