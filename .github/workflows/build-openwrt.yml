@@ -671,6 +671,35 @@ jobs:
 
           echo "全部 feeds 索引重建成功"
 
+      # 11.5 禁用 Rust 的 CI LLVM 下载（避免 rustc CI 产物过期导致 404）
+      - name: 禁用 Rust 的 CI LLVM 下载
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd openwrt
+
+          RUST_MAKEFILE="feeds/packages/lang/rust/Makefile"
+
+          if [ ! -f "$RUST_MAKEFILE" ]; then
+            echo "警告：未找到 $RUST_MAKEFILE，跳过"
+            exit 0
+          fi
+
+          echo "========== 修改前 =========="
+          grep -n 'download-ci-llvm' "$RUST_MAKEFILE" || true
+
+          # 强制设为 false，无论原来是 true 还是其他值
+          sed -i 's|--set=llvm\.download-ci-llvm=.*|--set=llvm.download-ci-llvm=false|' "$RUST_MAKEFILE"
+
+          echo "========== 修改后 =========="
+          grep -n 'download-ci-llvm' "$RUST_MAKEFILE" || true
+
+          # 确保修改生效
+          grep -q -- '--set=llvm.download-ci-llvm=false' "$RUST_MAKEFILE"
+
+          echo "Rust Makefile 修改完成，已禁用 CI LLVM 下载"
+
       # 12. 安装 feeds
       - name: 安装 feeds
         shell: bash
