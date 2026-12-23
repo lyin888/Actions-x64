@@ -30,11 +30,9 @@ env:
   CONFIG_FILE: .config
   DIY_P1_SH: diy-part1.sh
   DIY_P2_SH: diy-part2.sh
-  # 说明：GitHub Actions 中 env 的布尔值统一用字符串，避免与后续
-  # env.UPLOAD_BIN_DIR == 'true' 的比较出现歧义。
-  UPLOAD_BIN_DIR: 'true'
-  UPLOAD_FIRMWARE: 'true'
-  UPLOAD_RELEASE: 'true'
+  UPLOAD_BIN_DIR: true
+  UPLOAD_FIRMWARE: true
+  UPLOAD_RELEASE: true
   TZ: Asia/Shanghai
 
 jobs:
@@ -45,10 +43,9 @@ jobs:
       contents: write
 
     steps:
-      # 1. 检出工作流仓库（Node.js 24）
-      # 建议：将 actions/checkout 固定到完整 commit SHA，降低供应链风险。
+      # 1. 检出工作流仓库
       - name: 检出仓库
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       # 2. 设置时区
       - name: 设置变量
@@ -72,8 +69,7 @@ jobs:
             print $2
           }' /proc/cpuinfo | sort -u | wc -l)"
           echo -e "\e[1;32mCPU物理插槽数量：\e[0m$CPU_SOCKETS"
-          CPU_MODEL="$(awk -F: '/^model name[[:space:]]*:/ {sub(/^[ \t]+/, "", $2); print $2; exit}' /proc/cpuinfo)"
-          echo -e "\e[1;32mCPU型号:\e[0m ${CPU_MODEL:-未知}"
+          echo -e "\e[1;32mCPU型号:\e[0m $(grep 'model name' /proc/cpuinfo | head -1 | cut -d: -f2)"
           echo -e "\e[1;32m可用逻辑线程:\e[0m $(nproc) \n"
 
           echo -e "--------------------------\e[1;32m内存信息\e[0m--------------------------"
@@ -97,22 +93,13 @@ jobs:
           echo -e "\e[1;32m内核版本:\e[0m"
           uname -smr
 
-      # 4. 准备工作目录（在 free-disk 之前创建，避免 action 因目录不存在而失败）
-      - name: 准备挂载目录
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          sudo mkdir -p /mnt/workdir
-          sudo chown "$USER:$(id -gn)" /mnt/workdir
-
-      # 5. 释放磁盘空间
-      # 建议：将 sbwml/actions 固定到具体 commit SHA，而不是分支/标签。
+      # 4. 释放磁盘空间
       - name: 释放磁盘空间
         uses: sbwml/actions@free-disk
         with:
           build-mount-path: /mnt/workdir
 
-      # 6. 初始化编译环境
+      # 5. 初始化编译环境
       - name: 初始化环境
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -121,19 +108,14 @@ jobs:
           set -Eeuo pipefail
 
           sudo -E apt-get -qq update
-          INIT_SCRIPT="$RUNNER_TEMP/init_build_environment.sh"
-          curl -fL --retry 3 --retry-delay 2 https://build-scripts.immortalwrt.org/init_build_environment.sh -o "$INIT_SCRIPT"
-          test -s "$INIT_SCRIPT"
-          bash -n "$INIT_SCRIPT"
-          # 说明：该脚本以 root 身份运行。条件允许时建议固定版本并校验 SHA-256。
-          sudo bash "$INIT_SCRIPT"
+          sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
           sudo -E apt-get -qq autoremove --purge
           sudo -E apt-get -qq clean
 
           sudo mkdir -p /mnt/workdir
           sudo chown "$USER:$(id -gn)" /mnt/workdir
 
-      # 7. 克隆 ImmortalWrt 源码
+      # 6. 克隆 ImmortalWrt 源码
       - name: 克隆源代码
         working-directory: /mnt/workdir
         shell: bash
@@ -150,28 +132,16 @@ jobs:
             "$REPO_URL" \
             openwrt
 
-          IMMORTALWRT_COMMIT="$(git -C openwrt rev-parse HEAD)"
-          echo "IMMORTALWRT_COMMIT=$IMMORTALWRT_COMMIT" >> "$GITHUB_ENV"
+          ln -sfn /mnt/workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
 
-          # 仅当目标不存在时创建符号链接，避免 ln -sfn 作用于已有目录时出现嵌套链接。
-          if [ -e "$GITHUB_WORKSPACE/openwrt" ] || [ -L "$GITHUB_WORKSPACE/openwrt" ]; then
-            echo "错误：$GITHUB_WORKSPACE/openwrt 已存在，拒绝覆盖"
-            exit 1
-          fi
-          ln -s /mnt/workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
-
-      # 8. 加载自定义 feeds
+      # 7. 加载自定义 feeds
       - name: 加载自定义 feeds
         shell: bash
         run: |
           set -Eeuo pipefail
 
           if [ -f "$FEEDS_CONF" ]; then
-            if [ -e openwrt/feeds.conf ]; then
-              echo "错误：openwrt/feeds.conf 已存在，拒绝覆盖用户配置"
-              exit 1
-            fi
-            cp -f "$FEEDS_CONF" openwrt/feeds.conf.default
+            mv "$FEEDS_CONF" openwrt/feeds.conf.default
           fi
 
           test -f "$DIY_P1_SH"
@@ -182,21 +152,7 @@ jobs:
 
           "$GITHUB_WORKSPACE/$DIY_P1_SH"
 
-          # feeds 脚本优先使用 feeds.conf；否则才使用 feeds.conf.default。
-          if [ -f feeds.conf ] && [ -f feeds.conf.default ]; then
-            echo "检测到 feeds.conf 与 feeds.conf.default 同时存在，实际生效的是 feeds.conf。"
-            echo "为避免误读，保留 feeds.conf 并移除默认文件的歧义：将两者内容进行差异检查。"
-            if ! cmp -s feeds.conf feeds.conf.default; then
-              echo "错误：两个 feeds 配置不一致，请在 diy-part1.sh 中明确只保留一个有效配置。"
-              exit 1
-            fi
-          fi
-          if [ ! -f feeds.conf ] && [ ! -f feeds.conf.default ]; then
-            echo "错误：feeds.conf 和 feeds.conf.default 均不存在"
-            exit 1
-          fi
-
-      # 9. 更新 feeds
+      # 8. 更新 feeds
       - name: 更新 feeds
         shell: bash
         run: |
@@ -204,477 +160,472 @@ jobs:
           cd openwrt
           ./scripts/feeds update -a
 
-      # 10. 使用与当前 feeds 一致的 immortalwrt/packages 快照更新 Go、Tailscale、NetBird
-      #    - 从 feeds.conf / feeds.conf.default 解析 packages feed 的 URL 与分支，
-      #      避免硬编码 master 与 v25.12.2 源码树产生不兼容。
-      #    - 解析失败时回退到 master，并打印警告。
-      #    - Go、Tailscale、NetBird 共用同一个 packages commit。
-      #    - 分别读取 Tailscale、NetBird 最新稳定 release 的 go.mod。
-      #    - 在 packages 仓库现有 Go 工具链中选择满足要求的最低版本。
-      #    - GitHub release 比模板新时，下载 tarball、计算 SHA-256 并严格验证 Makefile 字段。
-      - name: 更新 Go 工具链、Tailscale 和 NetBird
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # 9. 更新 Go 工具链和 Tailscale
+      #   - Go 工具链从 immortalwrt/packages master 获取
+      #   - Tailscale 先取 immortalwrt/packages master 的 Makefile 作为模板
+      #   - 再对比 GitHub tailscale/tailscale 最新稳定 release
+      #   - 若 GitHub 更新，则下载 tarball 计算 sha256 并改写 Makefile
+      - name: 更新 Go 工具链和 Tailscale
         shell: bash
         run: |
           set -Eeuo pipefail
 
           cd openwrt
 
+          echo "========== 获取 ImmortalWrt 官方 packages =========="
+
           TMP_DIR="$(mktemp -d)"
           STAGE_GO=""
           STAGE_TS=""
-          STAGE_NB=""
 
           cleanup() {
             rm -rf -- "$TMP_DIR"
-            [ -z "$STAGE_GO" ] || rm -rf -- "$STAGE_GO"
-            [ -z "$STAGE_TS" ] || rm -rf -- "$STAGE_TS"
-            [ -z "$STAGE_NB" ] || rm -rf -- "$STAGE_NB"
+
+            if [ -n "$STAGE_GO" ]; then
+              rm -rf -- "$STAGE_GO"
+            fi
+
+            if [ -n "$STAGE_TS" ]; then
+              rm -rf -- "$STAGE_TS"
+            fi
           }
+
           trap cleanup EXIT
 
-          # 只允许读取恰好一条 KEY:=VALUE，避免上游 Makefile 改格式后静默通过。
-          read_make_var() {
-            local key="$1"
-            local file="$2"
-            awk -v key="$key" '
-              index($0, key ":=") == 1 {
-                count++
-                value = substr($0, length(key) + 3)
-              }
-              END {
-                if (count != 1) {
-                  printf "错误：%s 中 %s:= 字段数量为 %d（要求恰好 1 个）\n", FILENAME, key, count > "/dev/stderr"
-                  exit 1
-                }
-                print value
-              }
-            ' "$file"
-          }
-
-          # 只允许修改恰好一条 KEY:=VALUE，并在写入后回读验证。
-          write_make_var() {
-            local key="$1"
-            local value="$2"
-            local file="$3"
-            local tmp_file="${file}.tmp.$$"
-
-            if ! awk -v key="$key" -v value="$value" '
-              index($0, key ":=") == 1 {
-                count++
-                print key ":=" value
-                next
-              }
-              { print }
-              END {
-                if (count != 1) {
-                  printf "错误：%s 中 %s:= 字段数量为 %d，拒绝修改\n", FILENAME, key, count > "/dev/stderr"
-                  exit 1
-                }
-              }
-            ' "$file" > "$tmp_file"; then
-              rm -f -- "$tmp_file"
-              return 1
-            fi
-
-            mv -- "$tmp_file" "$file"
-            if [ "$(read_make_var "$key" "$file")" != "$value" ]; then
-              echo "错误：$file 的 $key 修改后回读不一致"
-              return 1
-            fi
-          }
-
-          normalize_go_version() {
-            local version="${1#go}"
-            if [[ "$version" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
-              printf '%s.%s.0\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
-            elif [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-              printf '%s.%s.%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
-            else
-              echo "错误：无法识别 Go 版本格式：$1" >&2
-              return 1
-            fi
-          }
-
-          version_ge() {
-            local actual="$1"
-            local required="$2"
-            [ "$(printf '%s\n' "$actual" "$required" | sort -V | head -n 1)" = "$required" ]
-          }
-
-          consider_go_requirement() {
-            local project="$1"
-            local directive="$2"
-            local raw_version="$3"
-            local normalized
-
-            [ -n "$raw_version" ] || return 0
-            normalized="$(normalize_go_version "$raw_version")"
-            echo "$project 的 $directive 要求：$raw_version（按 $normalized 校验）"
-            REQUIRED_GO_VERSION="$(printf '%s\n' "$REQUIRED_GO_VERSION" "$normalized" | sort -V | tail -n 1)"
-          }
-
-          echo "========== 解析 packages feed 来源 =========="
-          FEED_CONF_PATH=""
-          if [ -s feeds.conf ]; then
-            FEED_CONF_PATH="feeds.conf"
-          elif [ -s feeds.conf.default ]; then
-            FEED_CONF_PATH="feeds.conf.default"
-          fi
-
-          PACKAGES_REPO_URL=""
-          PACKAGES_REPO_REF=""
-          if [ -n "$FEED_CONF_PATH" ]; then
-            PACKAGES_FEED_RAW="$(awk '$1 ~ /^src-/ && $2 == "packages" {print $3; exit}' "$FEED_CONF_PATH" || true)"
-            if [ -n "$PACKAGES_FEED_RAW" ]; then
-              case "$PACKAGES_FEED_RAW" in
-                *\^*)
-                  PACKAGES_REPO_URL="${PACKAGES_FEED_RAW%^*}"
-                  PACKAGES_REPO_REF="${PACKAGES_FEED_RAW#*^}"
-                  ;;
-                *\;*)
-                  PACKAGES_REPO_URL="${PACKAGES_FEED_RAW%%;*}"
-                  PACKAGES_REPO_REF="${PACKAGES_FEED_RAW#*;}"
-                  ;;
-                *)
-                  PACKAGES_REPO_URL="$PACKAGES_FEED_RAW"
-                  ;;
-              esac
-            fi
-          fi
-
-          if [ -z "$PACKAGES_REPO_URL" ]; then
-            echo "警告：未能从 feeds 配置解析 packages feed，回退到 https://github.com/immortalwrt/packages.git"
-            PACKAGES_REPO_URL="https://github.com/immortalwrt/packages.git"
-          fi
-          if [ -z "$PACKAGES_REPO_REF" ]; then
-            echo "警告：packages feed 未指定分支/引用，回退到 master"
-            PACKAGES_REPO_REF="master"
-          fi
-          echo "packages feed URL：$PACKAGES_REPO_URL"
-          echo "packages feed 引用：$PACKAGES_REPO_REF"
-
-          echo "========== 获取 packages 快照（仅一次） =========="
-          if [[ "$PACKAGES_REPO_REF" =~ ^[0-9a-f]{40}$ ]]; then
-            git clone "$PACKAGES_REPO_URL" "$TMP_DIR/packages"
-            git -C "$TMP_DIR/packages" checkout "$PACKAGES_REPO_REF"
-          else
-            git clone \
-              --depth 1 \
-              --branch "$PACKAGES_REPO_REF" \
-              --single-branch \
-              "$PACKAGES_REPO_URL" \
-              "$TMP_DIR/packages"
-          fi
+          git clone \
+            --depth 1 \
+            --branch master \
+            --single-branch \
+            https://github.com/immortalwrt/packages.git \
+            "$TMP_DIR/packages"
 
           SRC="$TMP_DIR/packages"
           GO_SRC="$SRC/lang/golang"
           TS_SRC="$SRC/net/tailscale"
-          NB_SRC="$SRC/net/netbird"
 
-          PACKAGES_COMMIT="$(git -C "$SRC" rev-parse HEAD)"
+          echo "========== 官方仓库提交记录 =========="
+
           git -C "$SRC" log -1 \
             --format='Commit: %H%nDate: %cd%nSubject: %s' \
             --date=iso
-          echo "本次 Go、Tailscale、NetBird 共用 packages commit：$PACKAGES_COMMIT"
-          echo "PACKAGES_COMMIT=$PACKAGES_COMMIT" >> "$GITHUB_ENV"
 
-          echo "========== 检查 packages 中的 Go 工具链 =========="
-          test -s "$GO_SRC/golang-values.mk"
-          test -s "$GO_SRC/golang/Makefile"
-          test -s "$GO_SRC/golang-bootstrap/Makefile"
+          echo "========== 检查 Go 工具链 =========="
 
-          GO_DEFAULT_VERSION="$(read_make_var GO_DEFAULT_VERSION "$GO_SRC/golang-values.mk")"
-          if [[ ! "$GO_DEFAULT_VERSION" =~ ^[0-9]+\.[0-9]+$ ]]; then
-            echo "错误：GO_DEFAULT_VERSION 格式无效：$GO_DEFAULT_VERSION"
-            exit 1
-          fi
-          echo "packages 默认 Go 主次版本：$GO_DEFAULT_VERSION"
+          test -f "$GO_SRC/golang-values.mk"
+          test -f "$GO_SRC/golang/Makefile"
+          test -f "$GO_SRC/golang-bootstrap/Makefile"
+          test -f "$GO_SRC/golang1.27/Makefile"
 
-          echo "========== 获取 Tailscale/NetBird 最新稳定版本并检查 Makefile =========="
-          update_release_package() {
-            local display_name="$1"
-            local repository="$2"
-            local makefile="$3"
-            local archive_name="$4"
-            local template_version latest_version higher_version latest_tag tag_prefix
-            local archive_path archive_hash source_name source_url package_name expanded_url verify_path verify_hash
-            local api_url="https://api.github.com/repos/${repository}/releases/latest"
-            local original_source_url TAG_PREFIX FINAL_TAG_LOCAL download_url
+          GO_DEFAULT_VERSION="$(
+            sed -n 's/^GO_DEFAULT_VERSION:=//p' \
+              "$GO_SRC/golang-values.mk" | head -n 1
+          )"
 
-            test -s "$makefile"
+          GO_MAJOR_MINOR="$(
+            sed -n 's/^GO_VERSION_MAJOR_MINOR:=//p' \
+              "$GO_SRC/golang1.27/Makefile" | head -n 1
+          )"
 
-            template_version="$(read_make_var PKG_VERSION "$makefile")"
-            if [[ ! "$template_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "错误：$display_name 模板版本格式无效：$template_version"
-              return 1
-            fi
+          GO_PATCH="$(
+            sed -n 's/^GO_VERSION_PATCH:=//p' \
+              "$GO_SRC/golang1.27/Makefile" | head -n 1
+          )"
 
-            original_source_url="$(read_make_var PKG_SOURCE_URL "$makefile")"
-            TAG_PREFIX=""
-            if [[ "$original_source_url" == */v\$(PKG_VERSION)* ]]; then
-              TAG_PREFIX="v"
-            fi
-            echo "${display_name} 模板 PKG_SOURCE_URL 推断 tag 前缀：${TAG_PREFIX:-（空）}"
+          GO_ACTUAL_VERSION="${GO_MAJOR_MINOR}.${GO_PATCH}"
 
-            echo "${display_name} packages 模板版本：$template_version"
-            latest_tag="$(curl -fsSL --retry 3 --retry-delay 2 \
-              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-              -H 'Accept: application/vnd.github+json' "$api_url" \
-              | jq -er '.tag_name | strings | select(test("^v?[0-9]+\\.[0-9]+\\.[0-9]+$"))')"
-            latest_version="${latest_tag#v}"
+          echo "默认 Go 版本：$GO_DEFAULT_VERSION"
+          echo "正式 Go 版本：$GO_ACTUAL_VERSION"
 
-            if [[ ! "$latest_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "错误：无法取得 $display_name 的有效稳定版本号：$latest_tag"
-              return 1
-            fi
-            echo "${display_name} GitHub 最新稳定版本：$latest_version（tag=$latest_tag）"
-
-            higher_version="$(printf '%s\n' "$template_version" "$latest_version" | sort -V | tail -n 1)"
-            if [ "$higher_version" = "$latest_version" ] && [ "$latest_version" != "$template_version" ]; then
-              echo "${display_name} 上游版本更新：$template_version -> $latest_version"
-              archive_path="$TMP_DIR/${archive_name}-src.tar.gz"
-              curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
-                "https://codeload.github.com/${repository}/tar.gz/${latest_tag}" \
-                -o "$archive_path"
-              test -s "$archive_path"
-              tar -tzf "$archive_path" >/dev/null
-              archive_hash="$(sha256sum "$archive_path" | awk '{print $1}')"
-              if [[ ! "$archive_hash" =~ ^[0-9a-f]{64}$ ]]; then
-                echo "错误：$display_name 计算出的 SHA-256 格式无效"
-                return 1
-              fi
-
-              write_make_var PKG_VERSION "$latest_version" "$makefile"
-              write_make_var PKG_HASH "$archive_hash" "$makefile"
-              write_make_var PKG_SOURCE '$(PKG_NAME)-$(PKG_VERSION).tar.gz' "$makefile"
-              if [[ "$latest_tag" == v* ]]; then tag_prefix='v'; else tag_prefix=''; fi
-              # OpenWrt 下载器需要 URL 末尾的 '?' 来标记“已完整指定文件名”，
-              # 否则会把 PKG_SOURCE 拼接到 URL 后导致 404。
-              write_make_var PKG_SOURCE_URL \
-                "https://codeload.github.com/${repository}/tar.gz/${tag_prefix}\$(PKG_VERSION)?" \
-                "$makefile"
-              FINAL_TAG_LOCAL="$latest_tag"
-            else
-              echo "${display_name} 模板版本已不低于 GitHub 最新稳定版本，保留模板版本和 Hash"
-              # 未更新时，最终 tag 需与模板版本一致，避免读取错版本的 go.mod。
-              FINAL_TAG_LOCAL="${TAG_PREFIX}${template_version}"
-            fi
-
-            # 无论是否更新，都严格确认关键字段只有一份且值有效。
-            source_name="$(read_make_var PKG_SOURCE "$makefile")"
-            source_url="$(read_make_var PKG_SOURCE_URL "$makefile")"
-            template_version="$(read_make_var PKG_VERSION "$makefile")"
-            archive_hash="$(read_make_var PKG_HASH "$makefile")"
-
-            if [[ ! "$template_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "错误：$display_name 最终 PKG_VERSION 无效：$template_version"
-              return 1
-            fi
-            if [[ ! "$archive_hash" =~ ^[0-9a-f]{64}$ ]]; then
-              echo "错误：$display_name 最终 PKG_HASH 无效：$archive_hash"
-              return 1
-            fi
-            if [ -z "$source_name" ] || [ -z "$source_url" ]; then
-              echo "错误：$display_name 的 PKG_SOURCE 或 PKG_SOURCE_URL 为空"
-              return 1
-            fi
-            package_name="$(read_make_var PKG_NAME "$makefile")"
-            # 只展开已明确支持的 OpenWrt Makefile 变量；遇到其他表达式立即失败。
-            expanded_url="$source_url"
-            expanded_url="${expanded_url//\$(PKG_VERSION)/$template_version}"
-            expanded_url="${expanded_url//\$(PKG_NAME)/$package_name}"
-            if [[ "$expanded_url" == *'$('* || "$expanded_url" == *'${'* ]]; then
-              echo "错误：$display_name 的 PKG_SOURCE_URL 含不支持的 Makefile 表达式：$source_url"
-              return 1
-            fi
-            if [[ "$expanded_url" != https://codeload.github.com/* ]]; then
-              echo "错误：$display_name 的源码 URL 不在预期 codeload 域名：$expanded_url"
-              return 1
-            fi
-
-            # 下载校验时去掉 OpenWrt 下载器专用的末尾 '?'。
-            download_url="${expanded_url%?}"
-            verify_path="$TMP_DIR/${archive_name}-verify.tar.gz"
-            curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors "$download_url" -o "$verify_path"
-            test -s "$verify_path"
-            tar -tzf "$verify_path" >/dev/null
-            verify_hash="$(sha256sum "$verify_path" | awk '{print $1}')"
-            if [ "$verify_hash" != "$archive_hash" ]; then
-              echo "错误：$display_name 的 PKG_HASH 与 Makefile 最终源码不匹配"
-              echo "Makefile：$archive_hash"
-              echo "实际下载：$verify_hash"
-              return 1
-            fi
-
-            echo "${display_name} 最终 Makefile 字段："
-            grep -E '^(PKG_NAME|PKG_VERSION|PKG_HASH|PKG_SOURCE|PKG_SOURCE_URL):=' "$makefile"
-            printf -v "$5" '%s' "$template_version"
-            printf -v "$6" '%s' "$FINAL_TAG_LOCAL"
-          }
-
-          FINAL_TS_VERSION=""
-          FINAL_NB_VERSION=""
-          FINAL_TS_TAG=""
-          FINAL_NB_TAG=""
-          update_release_package "Tailscale" "tailscale/tailscale" "$TS_SRC/Makefile" "tailscale" FINAL_TS_VERSION FINAL_TS_TAG
-          update_release_package "NetBird" "netbirdio/netbird" "$NB_SRC/Makefile" "netbird" FINAL_NB_VERSION FINAL_NB_TAG
-
-          echo "========== 读取两个项目最终版本的 go.mod =========="
-          curl -fsSL --retry 3 --retry-delay 2 \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            "https://raw.githubusercontent.com/tailscale/tailscale/${FINAL_TS_TAG}/go.mod" \
-            -o "$TMP_DIR/tailscale.go.mod"
-          curl -fsSL --retry 3 --retry-delay 2 \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            "https://raw.githubusercontent.com/netbirdio/netbird/${FINAL_NB_TAG}/go.mod" \
-            -o "$TMP_DIR/netbird.go.mod"
-          test -s "$TMP_DIR/tailscale.go.mod"
-          test -s "$TMP_DIR/netbird.go.mod"
-
-          REQUIRED_GO_VERSION="0.0.0"
-          for project in tailscale netbird; do
-            module_file="$TMP_DIR/${project}.go.mod"
-            go_directive="$(awk '$1 == "go" {print $2; exit}' "$module_file")"
-            toolchain_directive="$(awk '$1 == "toolchain" {print $2; exit}' "$module_file")"
-
-            if [ -z "$go_directive" ]; then
-              echo "错误：${project} go.mod 缺少 go 指令"
-              exit 1
-            fi
-
-            consider_go_requirement "$project" go "$go_directive"
-            if [ -n "$toolchain_directive" ]; then
-              consider_go_requirement "$project" toolchain "$toolchain_directive"
-            else
-              echo "$project 未声明 toolchain 指令"
-            fi
-          done
-
-          echo "两个项目合并后的 Go 最低兼容版本：$REQUIRED_GO_VERSION"
-
-          echo "========== 从 packages 快照自动选择兼容 Go 工具链 =========="
-          SELECTED_GO_VERSION=""
-          SELECTED_GO_MAJOR_MINOR=""
-
-          for go_makefile in "$GO_SRC"/golang*/Makefile; do
-            [ -f "$go_makefile" ] || continue
-            go_dir_name="$(basename "$(dirname "$go_makefile")")"
-            go_dir_version="${go_dir_name#golang}"
-            [[ "$go_dir_version" =~ ^[0-9]+\.[0-9]+$ ]] || continue
-
-            candidate_major_minor="$(awk -F ':=' '$1 == "GO_VERSION_MAJOR_MINOR" {print $2; count++} END {if (count != 1) exit 1}' "$go_makefile")" || continue
-            candidate_patch="$(awk -F ':=' '$1 == "GO_VERSION_PATCH" {print $2; count++} END {if (count != 1) exit 1}' "$go_makefile")" || continue
-            candidate_rc="$(awk -F ':=' '$1 == "GO_VERSION_RC" {print $2; count++} END {if (count > 1) exit 1}' "$go_makefile")" || continue
-
-            [ "$candidate_major_minor" = "$go_dir_version" ] || continue
-            [[ "$candidate_patch" =~ ^[0-9]+$ ]] || continue
-            [ -z "$candidate_rc" ] || continue
-
-            candidate_version="${candidate_major_minor}.${candidate_patch}"
-            echo "发现 Go 候选版本：$candidate_version"
-
-            if ! version_ge "$candidate_version" "$REQUIRED_GO_VERSION"; then
-              continue
-            fi
-
-            if [ -z "$SELECTED_GO_VERSION" ] || \
-               [ "$(printf '%s\n' "$candidate_version" "$SELECTED_GO_VERSION" | sort -V | tail -n 1)" = "$SELECTED_GO_VERSION" ]; then
-              SELECTED_GO_VERSION="$candidate_version"
-              SELECTED_GO_MAJOR_MINOR="$candidate_major_minor"
-            fi
-          done
-
-          if [ -z "$SELECTED_GO_VERSION" ]; then
-            echo "错误：packages 快照中没有可满足 $REQUIRED_GO_VERSION 的稳定 Go 工具链"
-            echo "为避免自动下载或使用不兼容工具链，停止构建"
+          # 只校验主次版本，允许补丁号随上游更新
+          if [ "$GO_DEFAULT_VERSION" != "1.27" ] ||
+             [ "$GO_MAJOR_MINOR" != "1.27" ] ||
+             [ -z "$GO_PATCH" ]; then
+            echo "错误：官方 Go 工具链主版本不是预期的 1.27.x"
             exit 1
           fi
 
-          echo "自动选择 Go 版本：$SELECTED_GO_VERSION（目录 golang${SELECTED_GO_MAJOR_MINOR}）"
+          echo "Go 工具链校验通过（1.27.x，当前补丁号：$GO_PATCH）"
 
-          echo "========== 检查 Tailscale JSON 依赖 =========="
-          TS_JSON_VERSION="$(awk '$1 == "github.com/go-json-experiment/json" {print $2; exit}' "$TMP_DIR/tailscale.go.mod")"
-          if [ -n "$TS_JSON_VERSION" ]; then
-            echo "Tailscale JSON 依赖：$TS_JSON_VERSION"
-            if [ "$TS_JSON_VERSION" = "v0.0.0-20250813024750-ebf49471dced" ]; then
-              echo "错误：Tailscale 仍使用已知存在问题的旧 JSON 依赖"
+          echo "========== 检查 Tailscale =========="
+
+          test -f "$TS_SRC/Makefile"
+
+          IMMORTALWRT_TS_VERSION="$(
+            sed -n 's/^PKG_VERSION:=//p' \
+              "$TS_SRC/Makefile" | head -n 1
+          )"
+
+          echo "ImmortalWrt packages 中的 Tailscale 版本：$IMMORTALWRT_TS_VERSION"
+
+          if [ -z "$IMMORTALWRT_TS_VERSION" ]; then
+            echo "错误：无法读取 Tailscale Makefile 中的 PKG_VERSION"
+            exit 1
+          fi
+
+          echo "========== 获取 GitHub 上 Tailscale 最新稳定版本 =========="
+
+          NEW_TS_VERSION="$(
+            curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/tailscale/tailscale/releases/latest \
+              | jq -r .tag_name \
+              | sed 's/^v//'
+          )"
+
+          echo "GitHub Tailscale 最新稳定版本：$NEW_TS_VERSION"
+
+          if [ -z "$NEW_TS_VERSION" ] || [ "$NEW_TS_VERSION" = "null" ]; then
+            echo "错误：无法获取 GitHub Tailscale 最新版本"
+            exit 1
+          fi
+
+          FINAL_TS_VERSION="$IMMORTALWRT_TS_VERSION"
+
+          TS_HIGHER="$(
+            printf '%s\n' "$IMMORTALWRT_TS_VERSION" "$NEW_TS_VERSION" \
+              | sort -V | tail -n 1
+          )"
+
+          if [ "$TS_HIGHER" = "$NEW_TS_VERSION" ] && [ "$NEW_TS_VERSION" != "$IMMORTALWRT_TS_VERSION" ]; then
+            echo "GitHub 版本更新，使用 GitHub 最新版本：$NEW_TS_VERSION"
+            FINAL_TS_VERSION="$NEW_TS_VERSION"
+
+            echo "========== 下载最新版本 tarball =========="
+
+            TS_TARBALL_URL="https://codeload.github.com/tailscale/tailscale/tar.gz/v${NEW_TS_VERSION}"
+
+            echo "下载：$TS_TARBALL_URL"
+
+            if ! curl -fsSL --retry 3 "$TS_TARBALL_URL" -o "$TMP_DIR/tailscale-src.tar.gz"; then
+              echo "错误：下载 Tailscale tarball 失败"
               exit 1
             fi
+
+            test -s "$TMP_DIR/tailscale-src.tar.gz"
+
+            NEW_TS_HASH="$(
+              sha256sum "$TMP_DIR/tailscale-src.tar.gz" | awk '{print $1}'
+            )"
+
+            echo "新 Hash：$NEW_TS_HASH"
+
+            if [[ ! "$NEW_TS_HASH" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "错误：计算的 hash 格式无效"
+              exit 1
+            fi
+
+            echo "========== 改写 Tailscale Makefile =========="
+
+            # 更新版本号
+            sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${NEW_TS_VERSION}/" "$TS_SRC/Makefile"
+
+            # 更新 sha256
+            sed -i "s/^PKG_HASH:=.*/PKG_HASH:=${NEW_TS_HASH}/" "$TS_SRC/Makefile"
+
+            # 规范化 PKG_SOURCE / PKG_SOURCE_URL
+            sed -i "s|^PKG_SOURCE:=.*|PKG_SOURCE:=tailscale-\$(PKG_VERSION).tar.gz|" "$TS_SRC/Makefile"
+            sed -i "s|^PKG_SOURCE_URL:=.*|PKG_SOURCE_URL:=https://codeload.github.com/tailscale/tailscale/tar.gz/v\$(PKG_VERSION)|" "$TS_SRC/Makefile"
+
+            echo "========== 改写后的关键字段 =========="
+            grep -E '^(PKG_VERSION|PKG_HASH|PKG_SOURCE|PKG_SOURCE_URL):=' "$TS_SRC/Makefile"
           else
-            echo "当前 Tailscale go.mod 未声明该 JSON 依赖，跳过针对性检查"
+            echo "ImmortalWrt packages 中的 Tailscale 版本已是最新或更新，跳过版本改写"
           fi
 
-          echo "========== 准备 Go、Tailscale、NetBird 替换目录 =========="
+          echo "========== 检查 Tailscale 上游 go.mod =========="
+
+          curl -fsSL \
+            "https://raw.githubusercontent.com/tailscale/tailscale/v${FINAL_TS_VERSION}/go.mod" \
+            -o "$TMP_DIR/tailscale.go.mod"
+
+          test -s "$TMP_DIR/tailscale.go.mod"
+
+          TS_GO_REQUIRED="$(
+            awk '$1 == "go" {print $2; exit}' \
+              "$TMP_DIR/tailscale.go.mod"
+          )"
+
+          TS_JSON_VERSION="$(
+            awk '$1 == "github.com/go-json-experiment/json" {print $2; exit}' \
+              "$TMP_DIR/tailscale.go.mod"
+          )"
+
+          echo "Tailscale 最终版本：$FINAL_TS_VERSION"
+          echo "Tailscale 要求 Go：$TS_GO_REQUIRED"
+          echo "Tailscale JSON 依赖：$TS_JSON_VERSION"
+
+          if [ -z "$TS_GO_REQUIRED" ] || [ -z "$TS_JSON_VERSION" ]; then
+            echo "错误：无法读取 Tailscale go.mod 版本信息"
+            exit 1
+          fi
+
+          # 确认 Go 工具链满足 Tailscale go.mod 的最低版本要求
+          GO_MIN_VERSION="$(
+            printf '%s\n' "$GO_ACTUAL_VERSION" "$TS_GO_REQUIRED" \
+              | sort -V | head -n 1
+          )"
+
+          if [ "$GO_MIN_VERSION" != "$TS_GO_REQUIRED" ]; then
+            echo "错误：Go 工具链低于 Tailscale 要求的版本"
+            exit 1
+          fi
+
+          # 防止重新引入本次报错中的旧 JSON 依赖
+          if [ "$TS_JSON_VERSION" = "v0.0.0-20250813024750-ebf49471dced" ]; then
+            echo "错误：Tailscale 仍使用导致编译失败的旧 JSON 依赖"
+            exit 1
+          fi
+
+          echo "========== 准备替换目录 =========="
+
           mkdir -p feeds/packages/lang feeds/packages/net
 
-          STAGE_GO="$(mktemp -d feeds/packages/lang/.golang-stage.XXXXXX)"
-          STAGE_TS="$(mktemp -d feeds/packages/net/.tailscale-stage.XXXXXX)"
-          STAGE_NB="$(mktemp -d feeds/packages/net/.netbird-stage.XXXXXX)"
+          STAGE_GO="$(
+            mktemp -d feeds/packages/lang/.golang-stage.XXXXXX
+          )"
+
+          STAGE_TS="$(
+            mktemp -d feeds/packages/net/.tailscale-stage.XXXXXX
+          )"
 
           cp -a "$GO_SRC/." "$STAGE_GO/"
           cp -a "$TS_SRC/." "$STAGE_TS/"
-          cp -a "$NB_SRC/." "$STAGE_NB/"
 
-          test -s "$STAGE_GO/golang-values.mk"
-          test -s "$STAGE_GO/golang${SELECTED_GO_MAJOR_MINOR}/Makefile"
-          test -s "$STAGE_TS/Makefile"
-          test -s "$STAGE_NB/Makefile"
+          test -f "$STAGE_GO/golang-values.mk"
+          test -f "$STAGE_GO/golang1.27/Makefile"
+          test -f "$STAGE_TS/Makefile"
 
-          # dummy golang/host 依赖会读取 GO_DEFAULT_VERSION，因此同步改为自动选出的兼容版本。
-          write_make_var GO_DEFAULT_VERSION "$SELECTED_GO_MAJOR_MINOR" "$STAGE_GO/golang-values.mk"
+          echo "========== 替换 Go 工具链 =========="
 
-          echo "========== 验证暂存内容 =========="
-          STAGED_GO_DEFAULT="$(read_make_var GO_DEFAULT_VERSION "$STAGE_GO/golang-values.mk")"
-          STAGED_GO_MAJOR_MINOR="$(read_make_var GO_VERSION_MAJOR_MINOR "$STAGE_GO/golang${SELECTED_GO_MAJOR_MINOR}/Makefile")"
-          STAGED_GO_PATCH="$(read_make_var GO_VERSION_PATCH "$STAGE_GO/golang${SELECTED_GO_MAJOR_MINOR}/Makefile")"
-          STAGED_GO_VERSION="${STAGED_GO_MAJOR_MINOR}.${STAGED_GO_PATCH}"
-
-          [ "$STAGED_GO_DEFAULT" = "$SELECTED_GO_MAJOR_MINOR" ]
-          [ "$STAGED_GO_VERSION" = "$SELECTED_GO_VERSION" ]
-          version_ge "$STAGED_GO_VERSION" "$REQUIRED_GO_VERSION"
-          [ "$(read_make_var PKG_VERSION "$STAGE_TS/Makefile")" = "$FINAL_TS_VERSION" ]
-          [ "$(read_make_var PKG_VERSION "$STAGE_NB/Makefile")" = "$FINAL_NB_VERSION" ]
-
-          echo "========== 安装同一快照的软件包 =========="
-          rm -rf -- feeds/packages/lang/golang
-          mv -- "$STAGE_GO" feeds/packages/lang/golang
+          rm -rf feeds/packages/lang/golang
+          mv "$STAGE_GO" feeds/packages/lang/golang
           STAGE_GO=""
 
-          rm -rf -- feeds/packages/net/tailscale
-          mv -- "$STAGE_TS" feeds/packages/net/tailscale
+          echo "========== 替换 Tailscale =========="
+
+          rm -rf feeds/packages/net/tailscale
+          mv "$STAGE_TS" feeds/packages/net/tailscale
           STAGE_TS=""
 
-          rm -rf -- feeds/packages/net/netbird
-          mv -- "$STAGE_NB" feeds/packages/net/netbird
+          echo "========== 验证更新结果 =========="
+
+          grep '^GO_DEFAULT_VERSION:=' \
+            feeds/packages/lang/golang/golang-values.mk
+
+          grep -E '^GO_VERSION_MAJOR_MINOR:=|^GO_VERSION_PATCH:=' \
+            feeds/packages/lang/golang/golang1.27/Makefile
+
+          grep '^PKG_NAME:='        feeds/packages/net/tailscale/Makefile
+          grep '^PKG_VERSION:='     feeds/packages/net/tailscale/Makefile
+          grep '^PKG_HASH:='        feeds/packages/net/tailscale/Makefile
+          grep '^PKG_SOURCE:='      feeds/packages/net/tailscale/Makefile
+          grep '^PKG_SOURCE_URL:='  feeds/packages/net/tailscale/Makefile
+          grep '^go '              "$TMP_DIR/tailscale.go.mod"
+
+          echo "========== Go 和 Tailscale 更新完成（Tailscale 最终版本：$FINAL_TS_VERSION） =========="
+
+      # 9.5 更新 Netbird 到最新版本
+      #   - 先从 immortalwrt/packages master 拿 netbird Makefile 作为模板
+      #   - 再对比 GitHub netbirdio/netbird 最新稳定 release
+      #   - 若 GitHub 更新，则下载 tarball 计算 sha256 并改写 Makefile
+      - name: 更新 Netbird
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd openwrt
+
+          echo "========== 获取 ImmortalWrt 官方 packages =========="
+
+          TMP_DIR="$(mktemp -d)"
           STAGE_NB=""
 
-          echo "========== 最终验证 =========="
-          [ "$(read_make_var GO_DEFAULT_VERSION feeds/packages/lang/golang/golang-values.mk)" = "$SELECTED_GO_MAJOR_MINOR" ]
-          [ "$(read_make_var PKG_VERSION feeds/packages/net/tailscale/Makefile)" = "$FINAL_TS_VERSION" ]
-          [ "$(read_make_var PKG_VERSION feeds/packages/net/netbird/Makefile)" = "$FINAL_NB_VERSION" ]
-          grep -E '^(GO_VERSION_MAJOR_MINOR|GO_VERSION_PATCH):=' \
-            "feeds/packages/lang/golang/golang${SELECTED_GO_MAJOR_MINOR}/Makefile"
-          grep -E '^(PKG_NAME|PKG_VERSION|PKG_HASH|PKG_SOURCE|PKG_SOURCE_URL):=' \
-            feeds/packages/net/tailscale/Makefile
-          grep -E '^(PKG_NAME|PKG_VERSION|PKG_HASH|PKG_SOURCE|PKG_SOURCE_URL):=' \
-            feeds/packages/net/netbird/Makefile
+          cleanup() {
+            rm -rf -- "$TMP_DIR"
 
-          echo "========== 更新完成 =========="
-          echo "packages commit：$PACKAGES_COMMIT"
-          echo "packages feed：$PACKAGES_REPO_URL@$PACKAGES_REPO_REF"
-          echo "Go：$SELECTED_GO_VERSION"
-          echo "Tailscale：$FINAL_TS_VERSION"
-          echo "NetBird：$FINAL_NB_VERSION"
-          {
-            echo "SELECTED_GO_VERSION=$SELECTED_GO_VERSION"
-            echo "FINAL_TS_VERSION=$FINAL_TS_VERSION"
-            echo "FINAL_NB_VERSION=$FINAL_NB_VERSION"
-            echo "PACKAGES_FEED_SOURCE=$PACKAGES_REPO_URL@$PACKAGES_REPO_REF"
-          } >> "$GITHUB_ENV"
+            if [ -n "$STAGE_NB" ]; then
+              rm -rf -- "$STAGE_NB"
+            fi
+          }
 
-      # 11. 删除不需要的 feeds 软件包（保留上一步更新的 Tailscale 和 NetBird）
+          trap cleanup EXIT
+
+          git clone \
+            --depth 1 \
+            --branch master \
+            --single-branch \
+            https://github.com/immortalwrt/packages.git \
+            "$TMP_DIR/packages"
+
+          SRC="$TMP_DIR/packages"
+          NB_SRC="$SRC/net/netbird"
+
+          echo "========== 官方仓库提交记录 =========="
+
+          git -C "$SRC" log -1 \
+            --format='Commit: %H%nDate: %cd%nSubject: %s' \
+            --date=iso
+
+          echo "========== 检查 Netbird 软件包 =========="
+
+          test -f "$NB_SRC/Makefile"
+
+          IMMORTALWRT_VERSION="$(
+            sed -n 's/^PKG_VERSION:=//p' \
+              "$NB_SRC/Makefile" | head -n 1
+          )"
+
+          echo "ImmortalWrt packages 中的 Netbird 版本：$IMMORTALWRT_VERSION"
+
+          if [ -z "$IMMORTALWRT_VERSION" ]; then
+            echo "错误：无法读取 Makefile 中的 PKG_VERSION"
+            exit 1
+          fi
+
+          echo "========== 获取 GitHub 上 Netbird 最新稳定版本 =========="
+
+          NEW_VERSION="$(
+            curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/netbirdio/netbird/releases/latest \
+              | jq -r .tag_name \
+              | sed 's/^v//'
+          )"
+
+          echo "GitHub Netbird 最新稳定版本：$NEW_VERSION"
+
+          if [ -z "$NEW_VERSION" ] || [ "$NEW_VERSION" = "null" ]; then
+            echo "错误：无法获取 GitHub Netbird 最新版本"
+            exit 1
+          fi
+
+          FINAL_VERSION="$IMMORTALWRT_VERSION"
+
+          HIGHER="$(
+            printf '%s\n' "$IMMORTALWRT_VERSION" "$NEW_VERSION" \
+              | sort -V | tail -n 1
+          )"
+
+          if [ "$HIGHER" = "$NEW_VERSION" ] && [ "$NEW_VERSION" != "$IMMORTALWRT_VERSION" ]; then
+            echo "GitHub 版本更新，使用 GitHub 最新版本：$NEW_VERSION"
+            FINAL_VERSION="$NEW_VERSION"
+
+            echo "========== 下载最新版本 tarball =========="
+
+            TARBALL_URL="https://codeload.github.com/netbirdio/netbird/tar.gz/v${NEW_VERSION}"
+
+            echo "下载：$TARBALL_URL"
+
+            if ! curl -fsSL --retry 3 "$TARBALL_URL" -o "$TMP_DIR/netbird-src.tar.gz"; then
+              echo "错误：下载 Netbird tarball 失败"
+              exit 1
+            fi
+
+            test -s "$TMP_DIR/netbird-src.tar.gz"
+
+            NEW_HASH="$(
+              sha256sum "$TMP_DIR/netbird-src.tar.gz" | awk '{print $1}'
+            )"
+
+            echo "新 Hash：$NEW_HASH"
+
+            if [[ ! "$NEW_HASH" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "错误：计算的 hash 格式无效"
+              exit 1
+            fi
+
+            echo "========== 改写 Makefile =========="
+
+            # 更新版本号
+            sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${NEW_VERSION}/" "$NB_SRC/Makefile"
+
+            # 更新 sha256
+            sed -i "s/^PKG_HASH:=.*/PKG_HASH:=${NEW_HASH}/" "$NB_SRC/Makefile"
+
+            # 规范化 PKG_SOURCE / PKG_SOURCE_URL
+            # 防止原 Makefile 里 URL 或文件名硬编码了旧版本号，导致新版本下载不到或 hash 对不上
+            sed -i "s|^PKG_SOURCE:=.*|PKG_SOURCE:=netbird-\$(PKG_VERSION).tar.gz|" "$NB_SRC/Makefile"
+            sed -i "s|^PKG_SOURCE_URL:=.*|PKG_SOURCE_URL:=https://codeload.github.com/netbirdio/netbird/tar.gz/v\$(PKG_VERSION)|" "$NB_SRC/Makefile"
+
+            echo "========== 改写后的关键字段 =========="
+            grep -E '^(PKG_VERSION|PKG_HASH|PKG_SOURCE|PKG_SOURCE_URL):=' "$NB_SRC/Makefile"
+          else
+            echo "ImmortalWrt packages 中的 Netbird 版本已是最新或更新，跳过版本改写"
+          fi
+
+          echo "========== 检查 Netbird 上游 go.mod =========="
+
+          curl -fsSL \
+            "https://raw.githubusercontent.com/netbirdio/netbird/v${FINAL_VERSION}/go.mod" \
+            -o "$TMP_DIR/netbird.go.mod"
+
+          test -s "$TMP_DIR/netbird.go.mod"
+
+          NB_GO_REQUIRED="$(
+            awk '$1 == "go" {print $2; exit}' \
+              "$TMP_DIR/netbird.go.mod"
+          )"
+
+          echo "Netbird 要求 Go：$NB_GO_REQUIRED"
+
+          if [ -z "$NB_GO_REQUIRED" ]; then
+            echo "错误：无法读取 Netbird go.mod 版本信息"
+            exit 1
+          fi
+
+          GO_MAJOR_MINOR="$(
+            sed -n 's/^GO_VERSION_MAJOR_MINOR:=//p' \
+              feeds/packages/lang/golang/golang1.27/Makefile | head -n 1
+          )"
+          GO_PATCH="$(
+            sed -n 's/^GO_VERSION_PATCH:=//p' \
+              feeds/packages/lang/golang/golang1.27/Makefile | head -n 1
+          )"
+          GO_ACTUAL_VERSION="${GO_MAJOR_MINOR}.${GO_PATCH}"
+
+          echo "当前 Go 工具链：$GO_ACTUAL_VERSION"
+
+          # 判断 Go 工具链是否满足 Netbird go.mod 的最低版本要求
+          GO_MIN_VERSION="$(
+            printf '%s\n' "$GO_ACTUAL_VERSION" "$NB_GO_REQUIRED" \
+              | sort -V | head -n 1
+          )"
+
+          if [ "$GO_MIN_VERSION" != "$NB_GO_REQUIRED" ]; then
+            echo "错误：当前 Go ($GO_ACTUAL_VERSION) 低于 Netbird 要求 ($NB_GO_REQUIRED)"
+            exit 1
+          fi
+
+          echo "========== 准备替换目录 =========="
+
+          mkdir -p feeds/packages/net
+
+          STAGE_NB="$(
+            mktemp -d feeds/packages/net/.netbird-stage.XXXXXX
+          )"
+
+          cp -a "$NB_SRC/." "$STAGE_NB/"
+
+          test -f "$STAGE_NB/Makefile"
+
+          echo "========== 替换 Netbird =========="
+
+          rm -rf feeds/packages/net/netbird
+          mv "$STAGE_NB" feeds/packages/net/netbird
+          STAGE_NB=""
+
+          echo "========== 验证更新结果 =========="
+
+          grep '^PKG_NAME:='        feeds/packages/net/netbird/Makefile
+          grep '^PKG_VERSION:='     feeds/packages/net/netbird/Makefile
+          grep '^PKG_HASH:='        feeds/packages/net/netbird/Makefile
+          grep '^PKG_SOURCE:='      feeds/packages/net/netbird/Makefile
+          grep '^PKG_SOURCE_URL:='  feeds/packages/net/netbird/Makefile
+          grep '^go '              "$TMP_DIR/netbird.go.mod"
+
+          echo "========== Netbird 更新完成（最终版本：$FINAL_VERSION） =========="
+
+      # 10. 删除不需要的 feeds 软件包
       - name: 删除不需要的 feeds 软件包
         shell: bash
         run: |
@@ -691,7 +642,7 @@ jobs:
 
           echo "软件包源目录清理完成"
 
-      # 12. 重建所有 feeds 索引
+      # 11. 重建所有 feeds 索引
       - name: 重建所有 feeds 索引
         shell: bash
         run: |
@@ -703,11 +654,6 @@ jobs:
           ./scripts/feeds update -i
 
           echo "========== 检查 feeds 索引 =========="
-          FEED_NAMES="$(./scripts/feeds list -n)"
-          if [ -z "$FEED_NAMES" ]; then
-            echo "错误：feeds list -n 未返回任何 feed"
-            exit 1
-          fi
           while IFS= read -r feed; do
             [ -n "$feed" ] || continue
             if [ ! -s "feeds/${feed}.index" ]; then
@@ -715,17 +661,17 @@ jobs:
               exit 1
             fi
             echo "检查通过：${feed}"
-          done <<< "$FEED_NAMES"
+          done < <(./scripts/feeds list -n)
 
           echo "========== 检查 Tailscale =========="
           grep -q '^Package: tailscale$' feeds/packages.index
 
-          echo "========== 检查 NetBird =========="
+          echo "========== 检查 Netbird =========="
           grep -q '^Package: netbird$' feeds/packages.index
 
           echo "全部 feeds 索引重建成功"
 
-      # 12.5 禁用 Rust 的 CI LLVM 下载（避免 rustc CI 产物过期导致 404）
+      # 11.5 禁用 Rust 的 CI LLVM 下载（避免 rustc CI 产物过期导致 404）
       - name: 禁用 Rust 的 CI LLVM 下载
         shell: bash
         run: |
@@ -735,26 +681,26 @@ jobs:
 
           RUST_MAKEFILE="feeds/packages/lang/rust/Makefile"
 
-          if [ ! -s "$RUST_MAKEFILE" ]; then
-            echo "错误：Rust Makefile 不存在或为空：$RUST_MAKEFILE"
-            exit 1
+          if [ ! -f "$RUST_MAKEFILE" ]; then
+            echo "警告：未找到 $RUST_MAKEFILE，跳过"
+            exit 0
           fi
 
-          # 仅检查非注释行，确保参数实际存在且只出现一次。
-          EFFECTIVE_COUNT="$(awk '!/^[[:space:]]*#/ && /llvm\.download-ci-llvm=/ {count++} END {print count+0}' "$RUST_MAKEFILE")"
-          if [ "$EFFECTIVE_COUNT" -ne 1 ]; then
-            echo "错误：Rust Makefile 中有效 llvm.download-ci-llvm 参数数量为 $EFFECTIVE_COUNT（要求恰好 1）"
-            exit 1
-          fi
+          echo "========== 修改前 =========="
+          grep -n 'download-ci-llvm' "$RUST_MAKEFILE" || true
 
-          sed -i '/^[[:space:]]*#/! s|--set=llvm\.download-ci-llvm=[^[:space:]\\]*|--set=llvm.download-ci-llvm=false|' "$RUST_MAKEFILE"
-          EFFECTIVE_FALSE="$(awk '!/^[[:space:]]*#/ && /--set=llvm\.download-ci-llvm=false/ {count++} END {print count+0}' "$RUST_MAKEFILE")"
-          EFFECTIVE_TRUE="$(awk '!/^[[:space:]]*#/ && /--set=llvm\.download-ci-llvm=true/ {count++} END {print count+0}' "$RUST_MAKEFILE")"
-          [ "$EFFECTIVE_FALSE" -eq 1 ] && [ "$EFFECTIVE_TRUE" -eq 0 ]
+          # 强制设为 false，无论原来是 true 还是其他值
+          sed -i 's|--set=llvm\.download-ci-llvm=.*|--set=llvm.download-ci-llvm=false|' "$RUST_MAKEFILE"
+
+          echo "========== 修改后 =========="
+          grep -n 'download-ci-llvm' "$RUST_MAKEFILE" || true
+
+          # 确保修改生效
+          grep -q -- '--set=llvm.download-ci-llvm=false' "$RUST_MAKEFILE"
 
           echo "Rust Makefile 修改完成，已禁用 CI LLVM 下载"
 
-      # 13. 安装 feeds
+      # 12. 安装 feeds
       - name: 安装 feeds
         shell: bash
         run: |
@@ -762,40 +708,28 @@ jobs:
           cd openwrt
           ./scripts/feeds install -a
 
-      # 14. SSH 连接到 Actions
-      # 建议：将 P3TERX/ssh2actions 固定到具体 commit SHA。
+      # 13. SSH 连接到 Actions
       - name: SSH 连接到 Actions
         uses: P3TERX/ssh2actions@v1.0.0
-        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.ssh) || (github.event_name == 'repository_dispatch' && contains(github.event.action || '', 'ssh')) }}
+        if: |
+          (github.event_name == 'workflow_dispatch' && inputs.ssh) ||
+          (github.event_name == 'repository_dispatch' && contains(github.event.action || '', 'ssh'))
         env:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
 
-      # 15. 加载自定义配置
+      # 14. 加载自定义配置
       - name: 加载自定义配置
         shell: bash
         run: |
           set -Eeuo pipefail
 
           if [ -e files ]; then
-            if [ -e openwrt/files ]; then
-              echo "错误：工作区 files 与源码树 openwrt/files 同时存在，拒绝覆盖"
-              exit 1
-            fi
             mv files openwrt/files
           fi
 
           if [ -e "$CONFIG_FILE" ]; then
-            if [ -e openwrt/.config ]; then
-              echo "错误：工作区 $CONFIG_FILE 与源码树 openwrt/.config 同时存在，拒绝覆盖"
-              exit 1
-            fi
             mv "$CONFIG_FILE" openwrt/.config
-          fi
-
-          if [ ! -s openwrt/.config ]; then
-            echo "错误：openwrt/.config 不存在或为空，拒绝使用默认配置"
-            exit 1
           fi
 
           test -f "$DIY_P2_SH"
@@ -804,7 +738,7 @@ jobs:
           cd openwrt
           "$GITHUB_WORKSPACE/$DIY_P2_SH"
 
-      # 16. 下载 package
+      # 15. 下载 package
       - name: 下载 package
         id: package
         shell: bash
@@ -816,18 +750,10 @@ jobs:
           make defconfig
           make download -j8
 
-          echo "========== 清理明确无效的零字节文件 =========="
-          if [ -d dl ]; then
-            find dl -type f -size 0c -print -delete
+          echo "========== 检查异常小文件 =========="
+          find dl -type f -size -1024c -print -delete
 
-            echo "========== 列出其他小于 1 KiB 的文件（仅报告，不删除） =========="
-            find dl -type f -size -1024c -printf '%p (%s bytes)\n' || true
-          else
-            echo "错误：下载目录 dl 不存在"
-            exit 1
-          fi
-
-      # 17. 编译固件
+      # 16. 编译固件
       - name: 编译固件
         id: compile
         shell: bash
@@ -852,36 +778,42 @@ jobs:
             fi
           fi
 
-          DEVICE_CONFIG="$(awk -F= '/^CONFIG_TARGET_[^=]*_DEVICE_[^=]+=y$/ {name=$1; sub(/^.*_DEVICE_/, "", name); count++; value=name} END {if (count != 1) {printf "错误：设备配置项数量为 %d（要求恰好 1）\n", count > "/dev/stderr"; exit 1} print value}' .config)"
-          if [[ ! "$DEVICE_CONFIG" =~ ^[A-Za-z0-9._+-]+$ ]]; then
-            echo "错误：提取到的设备名称无效：$DEVICE_CONFIG"
+          if grep -q '^CONFIG_TARGET.*DEVICE.*=y' .config; then
+            grep '^CONFIG_TARGET.*DEVICE.*=y' .config \
+              | sed -r 's/.*DEVICE_(.*)=y/\1/' > DEVICE_NAME
+          else
+            echo "错误：.config 中没有找到设备配置"
             exit 1
           fi
-          echo "DEVICE_NAME=_$DEVICE_CONFIG" >> "$GITHUB_ENV"
+
+          if [ -s DEVICE_NAME ]; then
+            echo "DEVICE_NAME=_$(cat DEVICE_NAME)" >> "$GITHUB_ENV"
+          else
+            echo "错误：DEVICE_NAME 为空"
+            exit 1
+          fi
 
           echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> "$GITHUB_ENV"
 
           # 编译和设备配置检查全部成功后，最后写入成功标记
           echo "status=success" >> "$GITHUB_OUTPUT"
 
-      # 18. 检查空间使用情况
+      # 17. 检查空间使用情况
       - name: 检查空间使用情况
         if: always()
         shell: bash
         run: |
           df -hT
 
-      # 19. 上传 bin 目录（Node.js 24）
-      # 建议：将 actions/upload-artifact 固定到具体 commit SHA。
+      # 18. 上传 bin 目录
       - name: 上传 bin 目录
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         if: steps.compile.outputs.status == 'success' && env.UPLOAD_BIN_DIR == 'true'
         with:
           name: OpenWrt_bin${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
-          path: /mnt/workdir/openwrt/bin
-          if-no-files-found: error
+          path: openwrt/bin
 
-      # 20. 整理文件：先归档 packages，再删除原目录以避免 Release 漏掉软件包
+      # 19. 整理文件
       - name: 整理文件
         id: organize
         if: success() && steps.compile.outputs.status == 'success' && env.UPLOAD_FIRMWARE == 'true'
@@ -889,69 +821,22 @@ jobs:
         run: |
           set -Eeuo pipefail
 
-          TARGET_ROOT="$(readlink -f openwrt)/bin/targets"
-          test -d "$TARGET_ROOT"
+          cd openwrt/bin/targets/*/*
 
-          FIND_LIST="$RUNNER_TEMP/target-dirs.txt"
-          find "$TARGET_ROOT" -mindepth 2 -maxdepth 2 -type d -print | sort > "$FIND_LIST"
-          mapfile -t TARGET_DIRS < "$FIND_LIST"
-          if [ "${#TARGET_DIRS[@]}" -ne 1 ]; then
-            printf '错误：目标固件目录数量应为 1，实际为 %s\n' "${#TARGET_DIRS[@]}"
-            printf '%s\n' "${TARGET_DIRS[@]}"
-            exit 1
-          fi
+          rm -rf packages
 
-          cd "${TARGET_DIRS[0]}"
-
-          if [ ! -d packages ]; then
-            echo "错误：固件目录中没有 packages，拒绝生成缺少软件包的 Release"
-            exit 1
-          fi
-
-          echo "========== 验证 APK 仓库索引 =========="
-          if [ ! -s packages/packages.adb ]; then
-            echo "错误：ImmortalWrt 25.12.2 APK 仓库缺少 packages/packages.adb"
-            exit 1
-          fi
-          APK_COUNT="$(find packages -maxdepth 1 -type f -name '*.apk' | wc -l)"
-          if [ "$APK_COUNT" -lt 1 ]; then
-            echo "错误：packages 目录中没有 APK 文件"
-            exit 1
-          fi
-          echo "APK 文件数量：$APK_COUNT"
-
-          echo "========== 将 packages 目录归档 =========="
-          tar -czf packages.tar.gz packages
-          test -s packages.tar.gz
-          tar -tzf packages.tar.gz >/dev/null
-          ARCHIVED_APK_COUNT="$(tar -tzf packages.tar.gz | awk '/(^|\/)[^/]+\.apk$/ {count++} END {print count+0}')"
-          if [ "$ARCHIVED_APK_COUNT" -ne "$APK_COUNT" ]; then
-            echo "错误：归档 APK 数量 $ARCHIVED_APK_COUNT 与源目录 $APK_COUNT 不一致"
-            exit 1
-          fi
-          # 不要用 grep -q，否则在 set -o pipefail 下 tar 可能因 SIGPIPE 误报 141。
-          tar -tzf packages.tar.gz | grep -x 'packages/packages.adb' >/dev/null
-
-          echo "归档完成：$PWD/packages.tar.gz"
-          echo "归档大小：$(du -h packages.tar.gz | awk '{print $1}')"
-
-          # 原目录可以删除，但完整包仓库已经保存在 packages.tar.gz 中。
-          rm -rf -- packages
-
-          echo "FIRMWARE=$(readlink -f "$PWD")" >> "$GITHUB_ENV"
+          echo "FIRMWARE=$PWD" >> "$GITHUB_ENV"
           echo "status=success" >> "$GITHUB_OUTPUT"
 
-      # 21. 上传固件目录
-      # 建议：将 actions/upload-artifact 固定到具体 commit SHA。
+      # 20. 上传固件目录
       - name: 上传固件目录
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         if: success() && steps.organize.outputs.status == 'success'
         with:
           name: OpenWrt_firmware${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
           path: ${{ env.FIRMWARE }}
-          if-no-files-found: error
 
-      # 22. 生成发布标签
+      # 21. 生成发布标签
       - name: 生成发布标签
         id: tag
         if: success() && env.UPLOAD_RELEASE == 'true' && steps.organize.outputs.status == 'success'
@@ -961,23 +846,13 @@ jobs:
 
           echo "release_tag=$(date +"%Y.%m.%d-%H%M%S")" >> "$GITHUB_OUTPUT"
 
-          {
-            echo "ImmortalWrt branch: $REPO_BRANCH"
-            echo "ImmortalWrt commit: ${IMMORTALWRT_COMMIT:-unknown}"
-            echo "ImmortalWrt packages feed: ${PACKAGES_FEED_SOURCE:-unknown}"
-            echo "ImmortalWrt packages commit: ${PACKAGES_COMMIT:-unknown}"
-            echo "Target device: ${DEVICE_NAME:-unknown}"
-            echo "Go: ${SELECTED_GO_VERSION:-see build log}"
-            echo "Tailscale: ${FINAL_TS_VERSION:-see build log}"
-            echo "NetBird: ${FINAL_NB_VERSION:-see build log}"
-          } > release.txt
+          touch release.txt
 
           echo "status=success" >> "$GITHUB_OUTPUT"
 
-      # 23. 上传固件并发布（Node.js 24）
-      # 建议：将 softprops/action-gh-release 固定到具体 commit SHA。
+      # 22. 上传固件并发布
       - name: 上传固件并发布
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@v2
         if: success() && steps.tag.outputs.status == 'success'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
