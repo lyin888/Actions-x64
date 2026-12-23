@@ -1,4 +1,3 @@
-
 #
 # https://github.com/P3TERX/Actions-OpenWrt
 #
@@ -360,6 +359,141 @@ jobs:
 
           echo "========== Go 和 Tailscale 更新完成 =========="
 
+      # 9.5 更新 Netbird 到最新版本（来自 immortalwrt/packages master）
+      - name: 更新 Netbird
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd openwrt
+
+          echo "========== 获取 ImmortalWrt 官方 packages =========="
+
+          TMP_DIR="$(mktemp -d)"
+          STAGE_NB=""
+
+          cleanup() {
+            rm -rf -- "$TMP_DIR"
+
+            if [ -n "$STAGE_NB" ]; then
+              rm -rf -- "$STAGE_NB"
+            fi
+          }
+
+          trap cleanup EXIT
+
+          git clone \
+            --depth 1 \
+            --branch master \
+            --single-branch \
+            https://github.com/immortalwrt/packages.git \
+            "$TMP_DIR/packages"
+
+          SRC="$TMP_DIR/packages"
+          NB_SRC="$SRC/net/netbird"
+
+          echo "========== 官方仓库提交记录 =========="
+
+          git -C "$SRC" log -1 \
+            --format='Commit: %H%nDate: %cd%nSubject: %s' \
+            --date=iso
+
+          echo "========== 检查 Netbird 软件包 =========="
+
+          test -f "$NB_SRC/Makefile"
+
+          NB_VERSION="$(
+            sed -n 's/^PKG_VERSION:=//p' \
+              "$NB_SRC/Makefile" | head -n 1
+          )"
+
+          NB_HASH="$(
+            sed -n 's/^PKG_HASH:=//p' \
+              "$NB_SRC/Makefile" | head -n 1
+          )"
+
+          echo "Netbird 版本：$NB_VERSION"
+
+          if [ -z "$NB_VERSION" ]; then
+            echo "错误：无法读取 Netbird PKG_VERSION"
+            exit 1
+          fi
+
+          if [[ ! "$NB_HASH" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "错误：Netbird PKG_HASH 格式无效"
+            exit 1
+          fi
+
+          echo "========== 检查 Netbird 上游 go.mod =========="
+
+          curl -fsSL \
+            "https://raw.githubusercontent.com/netbirdio/netbird/v${NB_VERSION}/go.mod" \
+            -o "$TMP_DIR/netbird.go.mod"
+
+          test -s "$TMP_DIR/netbird.go.mod"
+
+          NB_GO_REQUIRED="$(
+            awk '$1 == "go" {print $2; exit}' \
+              "$TMP_DIR/netbird.go.mod"
+          )"
+
+          echo "Netbird 要求 Go：$NB_GO_REQUIRED"
+
+          if [ -z "$NB_GO_REQUIRED" ]; then
+            echo "错误：无法读取 Netbird go.mod 版本信息"
+            exit 1
+          fi
+
+          GO_MAJOR_MINOR="$(
+            sed -n 's/^GO_VERSION_MAJOR_MINOR:=//p' \
+              feeds/packages/lang/golang/golang1.27/Makefile | head -n 1
+          )"
+          GO_PATCH="$(
+            sed -n 's/^GO_VERSION_PATCH:=//p' \
+              feeds/packages/lang/golang/golang1.27/Makefile | head -n 1
+          )"
+          GO_ACTUAL_VERSION="${GO_MAJOR_MINOR}.${GO_PATCH}"
+
+          echo "当前 Go 工具链：$GO_ACTUAL_VERSION"
+
+          # 判断 Go 工具链是否满足 Netbird go.mod 的最低版本要求
+          GO_MIN_VERSION="$(
+            printf '%s\n' "$GO_ACTUAL_VERSION" "$NB_GO_REQUIRED" \
+              | sort -V | head -n 1
+          )"
+
+          if [ "$GO_MIN_VERSION" != "$NB_GO_REQUIRED" ]; then
+            echo "错误：当前 Go ($GO_ACTUAL_VERSION) 低于 Netbird 要求 ($NB_GO_REQUIRED)"
+            exit 1
+          fi
+
+          echo "========== 准备替换目录 =========="
+
+          mkdir -p feeds/packages/net
+
+          STAGE_NB="$(
+            mktemp -d feeds/packages/net/.netbird-stage.XXXXXX
+          )"
+
+          cp -a "$NB_SRC/." "$STAGE_NB/"
+
+          test -f "$STAGE_NB/Makefile"
+
+          echo "========== 替换 Netbird =========="
+
+          rm -rf feeds/packages/net/netbird
+          mv "$STAGE_NB" feeds/packages/net/netbird
+          STAGE_NB=""
+
+          echo "========== 验证更新结果 =========="
+
+          grep '^PKG_NAME:='     feeds/packages/net/netbird/Makefile
+          grep '^PKG_VERSION:='  feeds/packages/net/netbird/Makefile
+          grep '^PKG_HASH:='     feeds/packages/net/netbird/Makefile
+          grep '^go '           "$TMP_DIR/netbird.go.mod"
+
+          echo "========== Netbird 更新完成 =========="
+
       # 10. 删除不需要的 feeds 软件包
       - name: 删除不需要的 feeds 软件包
         shell: bash
@@ -372,7 +506,7 @@ jobs:
           rm -rf feeds/luci/applications/luci-app-{appfilter,rtp2httpd,tailscale-community}
 
           echo "========== 删除不需要的网络软件包 =========="
-          # 注意：保留 feeds/packages/net/tailscale
+          # 注意：保留 feeds/packages/net/tailscale 和 feeds/packages/net/netbird
           rm -rf feeds/packages/net/{chinadns-ng,dns2socks,geoview,hysteria,ipt2socks,microsocks,naiveproxy,open-app-filter,rtp2httpd,shadow-tls,shadowsocks-rust,shadowsocksr-libev,simple-obfs,sing-box,tcping,v2ray-geodata,v2ray-plugin,xray-core,xray-plugin}
 
           echo "软件包源目录清理完成"
@@ -400,6 +534,10 @@ jobs:
 
           echo "========== 检查 Tailscale =========="
           grep -q '^Package: tailscale$' feeds/packages.index
+
+          echo "========== 检查 Netbird =========="
+          grep -q '^Package: netbird$' feeds/packages.index
+
           echo "全部 feeds 索引重建成功"
 
       # 12. 安装 feeds
