@@ -161,6 +161,10 @@ jobs:
           ./scripts/feeds update -a
 
       # 9. 更新 Go 工具链和 Tailscale
+      #   - Go 工具链从 immortalwrt/packages master 获取
+      #   - Tailscale 先取 immortalwrt/packages master 的 Makefile 作为模板
+      #   - 再对比 GitHub tailscale/tailscale 最新稳定 release
+      #   - 若 GitHub 更新，则下载 tarball 计算 sha256 并改写 Makefile
       - name: 更新 Go 工具链和 Tailscale
         shell: bash
         run: |
@@ -243,20 +247,92 @@ jobs:
 
           test -f "$TS_SRC/Makefile"
 
-          TS_VERSION="$(
+          IMMORTALWRT_TS_VERSION="$(
             sed -n 's/^PKG_VERSION:=//p' \
               "$TS_SRC/Makefile" | head -n 1
           )"
 
-          TS_HASH="$(
-            sed -n 's/^PKG_HASH:=//p' \
-              "$TS_SRC/Makefile" | head -n 1
+          echo "ImmortalWrt packages 中的 Tailscale 版本：$IMMORTALWRT_TS_VERSION"
+
+          if [ -z "$IMMORTALWRT_TS_VERSION" ]; then
+            echo "错误：无法读取 Tailscale Makefile 中的 PKG_VERSION"
+            exit 1
+          fi
+
+          echo "========== 获取 GitHub 上 Tailscale 最新稳定版本 =========="
+
+          NEW_TS_VERSION="$(
+            curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/tailscale/tailscale/releases/latest \
+              | jq -r .tag_name \
+              | sed 's/^v//'
           )"
 
-          # go.mod 属于 Tailscale 上游源码，不在 ImmortalWrt 的软件包 Makefile 目录中。
-          # 按 PKG_VERSION 获取与打包版本一致的上游 go.mod。
+          echo "GitHub Tailscale 最新稳定版本：$NEW_TS_VERSION"
+
+          if [ -z "$NEW_TS_VERSION" ] || [ "$NEW_TS_VERSION" = "null" ]; then
+            echo "错误：无法获取 GitHub Tailscale 最新版本"
+            exit 1
+          fi
+
+          FINAL_TS_VERSION="$IMMORTALWRT_TS_VERSION"
+
+          TS_HIGHER="$(
+            printf '%s\n' "$IMMORTALWRT_TS_VERSION" "$NEW_TS_VERSION" \
+              | sort -V | tail -n 1
+          )"
+
+          if [ "$TS_HIGHER" = "$NEW_TS_VERSION" ] && [ "$NEW_TS_VERSION" != "$IMMORTALWRT_TS_VERSION" ]; then
+            echo "GitHub 版本更新，使用 GitHub 最新版本：$NEW_TS_VERSION"
+            FINAL_TS_VERSION="$NEW_TS_VERSION"
+
+            echo "========== 下载最新版本 tarball =========="
+
+            TS_TARBALL_URL="https://codeload.github.com/tailscale/tailscale/tar.gz/v${NEW_TS_VERSION}"
+
+            echo "下载：$TS_TARBALL_URL"
+
+            if ! curl -fsSL --retry 3 "$TS_TARBALL_URL" -o "$TMP_DIR/tailscale-src.tar.gz"; then
+              echo "错误：下载 Tailscale tarball 失败"
+              exit 1
+            fi
+
+            test -s "$TMP_DIR/tailscale-src.tar.gz"
+
+            NEW_TS_HASH="$(
+              sha256sum "$TMP_DIR/tailscale-src.tar.gz" | awk '{print $1}'
+            )"
+
+            echo "新 Hash：$NEW_TS_HASH"
+
+            if [[ ! "$NEW_TS_HASH" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "错误：计算的 hash 格式无效"
+              exit 1
+            fi
+
+            echo "========== 改写 Tailscale Makefile =========="
+
+            # 更新版本号
+            sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${NEW_TS_VERSION}/" "$TS_SRC/Makefile"
+
+            # 更新 sha256
+            sed -i "s/^PKG_HASH:=.*/PKG_HASH:=${NEW_TS_HASH}/" "$TS_SRC/Makefile"
+
+            # 规范化 PKG_SOURCE / PKG_SOURCE_URL
+            sed -i "s|^PKG_SOURCE:=.*|PKG_SOURCE:=tailscale-\$(PKG_VERSION).tar.gz|" "$TS_SRC/Makefile"
+            sed -i "s|^PKG_SOURCE_URL:=.*|PKG_SOURCE_URL:=https://codeload.github.com/tailscale/tailscale/tar.gz/v\$(PKG_VERSION)|" "$TS_SRC/Makefile"
+
+            echo "========== 改写后的关键字段 =========="
+            grep -E '^(PKG_VERSION|PKG_HASH|PKG_SOURCE|PKG_SOURCE_URL):=' "$TS_SRC/Makefile"
+          else
+            echo "ImmortalWrt packages 中的 Tailscale 版本已是最新或更新，跳过版本改写"
+          fi
+
+          echo "========== 检查 Tailscale 上游 go.mod =========="
+
           curl -fsSL \
-            "https://raw.githubusercontent.com/tailscale/tailscale/v${TS_VERSION}/go.mod" \
+            "https://raw.githubusercontent.com/tailscale/tailscale/v${FINAL_TS_VERSION}/go.mod" \
             -o "$TMP_DIR/tailscale.go.mod"
 
           test -s "$TMP_DIR/tailscale.go.mod"
@@ -271,26 +347,16 @@ jobs:
               "$TMP_DIR/tailscale.go.mod"
           )"
 
-          echo "Tailscale 版本：$TS_VERSION"
+          echo "Tailscale 最终版本：$FINAL_TS_VERSION"
           echo "Tailscale 要求 Go：$TS_GO_REQUIRED"
           echo "Tailscale JSON 依赖：$TS_JSON_VERSION"
-
-          if [ "$TS_VERSION" != "1.104.1" ]; then
-            echo "错误：Tailscale 版本不是预期的 1.104.1"
-            exit 1
-          fi
-
-          if [[ ! "$TS_HASH" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "错误：Tailscale PKG_HASH 格式无效"
-            exit 1
-          fi
 
           if [ -z "$TS_GO_REQUIRED" ] || [ -z "$TS_JSON_VERSION" ]; then
             echo "错误：无法读取 Tailscale go.mod 版本信息"
             exit 1
           fi
 
-          # 确认 Go 1.27.3 满足 Tailscale go.mod 的最低版本要求
+          # 确认 Go 工具链满足 Tailscale go.mod 的最低版本要求
           GO_MIN_VERSION="$(
             printf '%s\n' "$GO_ACTUAL_VERSION" "$TS_GO_REQUIRED" \
               | sort -V | head -n 1
@@ -346,20 +412,19 @@ jobs:
           grep -E '^GO_VERSION_MAJOR_MINOR:=|^GO_VERSION_PATCH:=' \
             feeds/packages/lang/golang/golang1.27/Makefile
 
-          grep '^PKG_VERSION:=' \
-            feeds/packages/net/tailscale/Makefile
+          grep '^PKG_NAME:='        feeds/packages/net/tailscale/Makefile
+          grep '^PKG_VERSION:='     feeds/packages/net/tailscale/Makefile
+          grep '^PKG_HASH:='        feeds/packages/net/tailscale/Makefile
+          grep '^PKG_SOURCE:='      feeds/packages/net/tailscale/Makefile
+          grep '^PKG_SOURCE_URL:='  feeds/packages/net/tailscale/Makefile
+          grep '^go '              "$TMP_DIR/tailscale.go.mod"
 
-          grep '^PKG_HASH:=' \
-            feeds/packages/net/tailscale/Makefile
+          echo "========== Go 和 Tailscale 更新完成（Tailscale 最终版本：$FINAL_TS_VERSION） =========="
 
-          grep '^go ' "$TMP_DIR/tailscale.go.mod"
-
-          grep 'github.com/go-json-experiment/json' \
-            "$TMP_DIR/tailscale.go.mod"
-
-          echo "========== Go 和 Tailscale 更新完成 =========="
-
-      # 9.5 更新 Netbird 到最新版本（来自 immortalwrt/packages master）
+      # 9.5 更新 Netbird 到最新版本
+      #   - 先从 immortalwrt/packages master 拿 netbird Makefile 作为模板
+      #   - 再对比 GitHub netbirdio/netbird 最新稳定 release
+      #   - 若 GitHub 更新，则下载 tarball 计算 sha256 并改写 Makefile
       - name: 更新 Netbird
         shell: bash
         run: |
@@ -402,32 +467,93 @@ jobs:
 
           test -f "$NB_SRC/Makefile"
 
-          NB_VERSION="$(
+          IMMORTALWRT_VERSION="$(
             sed -n 's/^PKG_VERSION:=//p' \
               "$NB_SRC/Makefile" | head -n 1
           )"
 
-          NB_HASH="$(
-            sed -n 's/^PKG_HASH:=//p' \
-              "$NB_SRC/Makefile" | head -n 1
-          )"
+          echo "ImmortalWrt packages 中的 Netbird 版本：$IMMORTALWRT_VERSION"
 
-          echo "Netbird 版本：$NB_VERSION"
-
-          if [ -z "$NB_VERSION" ]; then
-            echo "错误：无法读取 Netbird PKG_VERSION"
+          if [ -z "$IMMORTALWRT_VERSION" ]; then
+            echo "错误：无法读取 Makefile 中的 PKG_VERSION"
             exit 1
           fi
 
-          if [[ ! "$NB_HASH" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "错误：Netbird PKG_HASH 格式无效"
+          echo "========== 获取 GitHub 上 Netbird 最新稳定版本 =========="
+
+          NEW_VERSION="$(
+            curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              https://api.github.com/repos/netbirdio/netbird/releases/latest \
+              | jq -r .tag_name \
+              | sed 's/^v//'
+          )"
+
+          echo "GitHub Netbird 最新稳定版本：$NEW_VERSION"
+
+          if [ -z "$NEW_VERSION" ] || [ "$NEW_VERSION" = "null" ]; then
+            echo "错误：无法获取 GitHub Netbird 最新版本"
             exit 1
+          fi
+
+          FINAL_VERSION="$IMMORTALWRT_VERSION"
+
+          HIGHER="$(
+            printf '%s\n' "$IMMORTALWRT_VERSION" "$NEW_VERSION" \
+              | sort -V | tail -n 1
+          )"
+
+          if [ "$HIGHER" = "$NEW_VERSION" ] && [ "$NEW_VERSION" != "$IMMORTALWRT_VERSION" ]; then
+            echo "GitHub 版本更新，使用 GitHub 最新版本：$NEW_VERSION"
+            FINAL_VERSION="$NEW_VERSION"
+
+            echo "========== 下载最新版本 tarball =========="
+
+            TARBALL_URL="https://codeload.github.com/netbirdio/netbird/tar.gz/v${NEW_VERSION}"
+
+            echo "下载：$TARBALL_URL"
+
+            if ! curl -fsSL --retry 3 "$TARBALL_URL" -o "$TMP_DIR/netbird-src.tar.gz"; then
+              echo "错误：下载 Netbird tarball 失败"
+              exit 1
+            fi
+
+            test -s "$TMP_DIR/netbird-src.tar.gz"
+
+            NEW_HASH="$(
+              sha256sum "$TMP_DIR/netbird-src.tar.gz" | awk '{print $1}'
+            )"
+
+            echo "新 Hash：$NEW_HASH"
+
+            if [[ ! "$NEW_HASH" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "错误：计算的 hash 格式无效"
+              exit 1
+            fi
+
+            echo "========== 改写 Makefile =========="
+
+            # 更新版本号
+            sed -i "s/^PKG_VERSION:=.*/PKG_VERSION:=${NEW_VERSION}/" "$NB_SRC/Makefile"
+
+            # 更新 sha256
+            sed -i "s/^PKG_HASH:=.*/PKG_HASH:=${NEW_HASH}/" "$NB_SRC/Makefile"
+
+            # 规范化 PKG_SOURCE / PKG_SOURCE_URL
+            # 防止原 Makefile 里 URL 或文件名硬编码了旧版本号，导致新版本下载不到或 hash 对不上
+            sed -i "s|^PKG_SOURCE:=.*|PKG_SOURCE:=netbird-\$(PKG_VERSION).tar.gz|" "$NB_SRC/Makefile"
+            sed -i "s|^PKG_SOURCE_URL:=.*|PKG_SOURCE_URL:=https://codeload.github.com/netbirdio/netbird/tar.gz/v\$(PKG_VERSION)|" "$NB_SRC/Makefile"
+
+            echo "========== 改写后的关键字段 =========="
+            grep -E '^(PKG_VERSION|PKG_HASH|PKG_SOURCE|PKG_SOURCE_URL):=' "$NB_SRC/Makefile"
+          else
+            echo "ImmortalWrt packages 中的 Netbird 版本已是最新或更新，跳过版本改写"
           fi
 
           echo "========== 检查 Netbird 上游 go.mod =========="
 
           curl -fsSL \
-            "https://raw.githubusercontent.com/netbirdio/netbird/v${NB_VERSION}/go.mod" \
+            "https://raw.githubusercontent.com/netbirdio/netbird/v${FINAL_VERSION}/go.mod" \
             -o "$TMP_DIR/netbird.go.mod"
 
           test -s "$TMP_DIR/netbird.go.mod"
@@ -487,12 +613,14 @@ jobs:
 
           echo "========== 验证更新结果 =========="
 
-          grep '^PKG_NAME:='     feeds/packages/net/netbird/Makefile
-          grep '^PKG_VERSION:='  feeds/packages/net/netbird/Makefile
-          grep '^PKG_HASH:='     feeds/packages/net/netbird/Makefile
-          grep '^go '           "$TMP_DIR/netbird.go.mod"
+          grep '^PKG_NAME:='        feeds/packages/net/netbird/Makefile
+          grep '^PKG_VERSION:='     feeds/packages/net/netbird/Makefile
+          grep '^PKG_HASH:='        feeds/packages/net/netbird/Makefile
+          grep '^PKG_SOURCE:='      feeds/packages/net/netbird/Makefile
+          grep '^PKG_SOURCE_URL:='  feeds/packages/net/netbird/Makefile
+          grep '^go '              "$TMP_DIR/netbird.go.mod"
 
-          echo "========== Netbird 更新完成 =========="
+          echo "========== Netbird 更新完成（最终版本：$FINAL_VERSION） =========="
 
       # 10. 删除不需要的 feeds 软件包
       - name: 删除不需要的 feeds 软件包
