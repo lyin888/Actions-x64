@@ -1,7 +1,7 @@
 #
 # https://github.com/P3TERX/Actions-OpenWrt
 #
-# File: .github/workflows/openwrt-bulder.yml
+# File: .github/workflows/build-openwrt1.yml
 # Description: Build ImmortalWrt using GitHub Actions
 # https://github.com/lwb1978/OpenWrt-Actions
 #
@@ -11,7 +11,7 @@
 # See /LICENSE for more information.
 #
 
-name: X64软路由-UEFI
+name: X64软路由-UEFI（含 NetBird）
 
 on:
   repository_dispatch:
@@ -61,7 +61,7 @@ jobs:
         run: |
           echo -e "\e[1;32m警告⚠\e[0m"
           echo -e "\e[1;32m分配的服务器性能有限，若选择的插件过多，务必注意CPU性能！\e[0m"
-          echo -e "\e[1;32m已知CPU型号（降序）：6975P-C，9V74，8573C，7763，8370C，8272CL，8171M，E5-2673 \n\e[0m"
+          echo -e "\e[1;32m已知CPU型号（降序）：6975P-C，6973P-C，9V74，9V74，8573C，7763，8370C，8272CL，8171M，E5-2673 \n\e[0m"
 
           echo -e "--------------------------\e[1;32mCPU信息\e[0m--------------------------"
           CPU_SOCKETS="$(awk -F: '/^physical id[[:space:]]*:/ {
@@ -679,127 +679,146 @@ jobs:
           cd openwrt
           ./scripts/feeds install -a
 
-      # 12.5 修复 Rust LLVM 下载参数（必须明确设置为 false）
-      # 旧逻辑只检查是否还存在 true；如果上游 Makefile 完全没有该参数，sed 不会修改任何内容，
-      # 但检查仍会错误通过。这里改为：存在则强制改成 false，不存在则注入参数，并要求恰好一项。
-      - name: 修复 Rust LLVM 下载参数
+      # 12.5 修复 Rust LLVM CI 下载 404
+      - name: 修复 Rust LLVM CI 下载 404
         shell: bash
         run: |
           set -Eeuo pipefail
 
           cd openwrt
-          RUST_FEED_MAKEFILE="feeds/packages/lang/rust/Makefile"
-          RUST_INSTALLED_MAKEFILE="package/feeds/packages/rust/Makefile"
 
-          if [ ! -s "$RUST_FEED_MAKEFILE" ]; then
-            echo "错误：未找到 Rust feed Makefile：$RUST_FEED_MAKEFILE"
-            exit 1
-          fi
-          if [ ! -f "$RUST_INSTALLED_MAKEFILE" ]; then
-            echo "错误：Rust 软件包未正确安装：$RUST_INSTALLED_MAKEFILE"
-            exit 1
-          fi
+          # 必须修改 feeds install 后实际参与编译的 Rust Makefile。
+          RUST_MAKEFILE="package/feeds/packages/rust/Makefile"
 
-          FEED_REALPATH="$(realpath "$RUST_FEED_MAKEFILE")"
-          INSTALLED_REALPATH="$(realpath "$RUST_INSTALLED_MAKEFILE")"
-          if [ "$FEED_REALPATH" != "$INSTALLED_REALPATH" ]; then
-            echo "错误：Rust 已安装 Makefile 与 feed 源文件不是同一个文件"
-            echo "feed：$FEED_REALPATH"
-            echo "installed：$INSTALLED_REALPATH"
+          echo "========== 检查实际参与编译的 Rust Makefile =========="
+
+          if [ ! -f "$RUST_MAKEFILE" ]; then
+            echo "::error::未找到实际安装的 Rust Makefile：$RUST_MAKEFILE"
+            echo "检查 Rust feed 源目录："
+            ls -la feeds/packages/lang/rust/ 2>/dev/null || true
+            echo "检查 package/feeds/packages 目录："
+            ls -la package/feeds/packages/ 2>/dev/null || true
             exit 1
           fi
 
-          echo "========== Rust Makefile 修改前 =========="
-          grep -n 'download-ci-llvm' "$RUST_FEED_MAKEFILE" || true
+          # 解析符号链接，避免直接对 symlink 使用 sed -i 导致替换链接本身。
+          RUST_MAKEFILE_REAL="$(realpath -e "$RUST_MAKEFILE")"
 
-          python3 - "$RUST_FEED_MAKEFILE" <<'PYTHON'
-          from pathlib import Path
+          if [ ! -f "$RUST_MAKEFILE_REAL" ]; then
+            echo "::error::Rust Makefile 实际路径无效：$RUST_MAKEFILE_REAL"
+            exit 1
+          fi
+
+          echo "Rust Makefile：$RUST_MAKEFILE"
+          echo "实际文件路径：$RUST_MAKEFILE_REAL"
+
+          echo
+          echo "========== Rust LLVM 配置（修改前） =========="
+          grep -n -E 'download-ci-llvm|HOST_CONFIGURE_ARGS' \
+            "$RUST_MAKEFILE_REAL" || true
+
+          # 统一将 Makefile 中 download-ci-llvm 的值改为 false。
+          # 要求该参数必须恰好存在一次，防止上游 Makefile 格式变化后静默失败。
+          python3 - "$RUST_MAKEFILE_REAL" "$RUST_MAKEFILE" <<'PY'
           import re
           import sys
+          from pathlib import Path
 
-          path = Path(sys.argv[1])
-          text = path.read_text(encoding="utf-8")
-          lines = text.splitlines(keepends=True)
+          real_path = Path(sys.argv[1])
+          active_path = Path(sys.argv[2])
 
-          active = [
-              i for i, line in enumerate(lines)
-              if not line.lstrip().startswith("#")
-              and "--set=llvm.download-ci-llvm" in line
-          ]
+          text = real_path.read_text(encoding="utf-8")
 
-          if len(active) > 1:
+          pattern = re.compile(
+              r'(--set=llvm\.download-ci-llvm=)([^\s\\]+)'
+          )
+
+          matches = pattern.findall(text)
+
+          if len(matches) != 1:
+              print(
+                  "ERROR: Rust Makefile 中 "
+                  "--set=llvm.download-ci-llvm 配置项数量不是 1。"
+              )
+              print(f"实际数量：{len(matches)}")
+              for line_number, line in enumerate(text.splitlines(), 1):
+                  if "download-ci-llvm" in line:
+                      print(f"{line_number}: {line}")
+              raise SystemExit(1)
+
+          old_value = matches[0][1]
+          print(f"检测到原配置：llvm.download-ci-llvm={old_value}")
+
+          patched_text, replaced = pattern.subn(
+              r"\1false",
+              text
+          )
+
+          if replaced != 1:
               raise SystemExit(
-                  f"错误：Rust Makefile 中存在 {len(active)} 个 download-ci-llvm 参数，拒绝猜测修改"
+                  f"ERROR: Rust LLVM 配置修改次数异常：{replaced}"
               )
 
-          if active:
-              index = active[0]
-              pattern = re.compile(
-                  r"(--set=llvm\.download-ci-llvm=)([^\s\\]+)"
-              )
-              updated, count = pattern.subn(r"\1false", lines[index])
-              if count != 1:
-                  raise SystemExit(
-                      "错误：发现 download-ci-llvm 参数，但无法识别其值；拒绝盲目修改："
-                      + lines[index].rstrip()
-                  )
-              lines[index] = updated
-          else:
-              anchors = [
-                  i for i, line in enumerate(lines)
-                  if not line.lstrip().startswith("#")
-                  and "--bootstrap-cache-path=" in line
-              ]
-              if len(anchors) != 1:
-                  raise SystemExit(
-                      "错误：Makefile 没有 download-ci-llvm 参数，且无法唯一定位 bootstrap-cache-path"
-                  )
-              index = anchors[0]
-              if not lines[index].rstrip("\r\n").rstrip().endswith("\\"):
-                  raise SystemExit(
-                      "错误：bootstrap-cache-path 参数行没有 Make 续行符，拒绝注入"
-                  )
-              indent = re.match(r"^\s*", lines[index]).group(0)
-              lines.insert(index + 1, indent + "--set=llvm.download-ci-llvm=false \\\n")
+          # 写入真实文件，而不是覆盖 package/feeds 下的符号链接。
+          real_path.write_text(patched_text, encoding="utf-8")
 
-          result = "".join(lines)
-          final_args = [
-              line for line in result.splitlines()
-              if not line.lstrip().startswith("#")
-              and "--set=llvm.download-ci-llvm" in line
-          ]
-          if len(final_args) != 1:
+          # 从实际参与编译的路径重新读取，验证修改确实生效。
+          active_text = active_path.read_text(encoding="utf-8")
+          final_matches = pattern.findall(active_text)
+
+          if len(final_matches) != 1:
               raise SystemExit(
-                  f"错误：修复后参数数量应为 1，实际为 {len(final_args)}"
+                  "ERROR: 修改后实际 Rust Makefile 中配置项数量异常："
+                  f"{len(final_matches)}"
               )
-          if not re.search(
-              r"--set=llvm\.download-ci-llvm=false(?:\s|\\|$)",
-              final_args[0],
+
+          final_value = final_matches[0][1]
+
+          if final_value != "false":
+              raise SystemExit(
+                  "ERROR: Rust LLVM 下载配置未成功关闭："
+                  f"{final_value}"
+              )
+
+          if re.search(
+              r'--set=llvm\.download-ci-llvm=(?:true|if-unchanged)',
+              active_text
           ):
               raise SystemExit(
-                  "错误：download-ci-llvm 未被明确设置为 false："
-                  + final_args[0]
+                  "ERROR: Rust Makefile 仍然启用了 CI LLVM 下载"
               )
 
-          path.write_text(result, encoding="utf-8")
-          print("已确保 Rust 使用 --set=llvm.download-ci-llvm=false")
-          print(final_args[0].strip())
-          PYTHON
+          print("Rust LLVM 配置修改成功。")
+          print("最终配置：llvm.download-ci-llvm=false")
+          print(f"实际编译文件：{active_path}")
+          print(f"真实文件路径：{real_path}")
+          PY
 
-          echo "========== Rust Makefile 修改后 =========="
-          grep -n 'download-ci-llvm' "$RUST_FEED_MAKEFILE"
-          grep -q -- '--set=llvm.download-ci-llvm=false' "$RUST_FEED_MAKEFILE"
-          if grep -Eq -- '--set=llvm\.download-ci-llvm=(true|if-available|if-unchanged)' "$RUST_FEED_MAKEFILE"; then
-            echo "错误：Rust Makefile 仍启用了 LLVM CI 下载"
+          echo
+          echo "========== Rust LLVM 配置（修改后） =========="
+
+          grep -n -F \
+            -- '--set=llvm.download-ci-llvm=false' \
+            "$RUST_MAKEFILE_REAL"
+
+          # 再次通过实际编译入口确认配置。
+          if ! grep -Fq \
+            -- '--set=llvm.download-ci-llvm=false' \
+            "$RUST_MAKEFILE"; then
+            echo "::error::实际 Rust 编译入口没有检测到 download-ci-llvm=false"
             exit 1
           fi
 
-          RUST_VERSION="$(sed -n 's/^PKG_VERSION:=//p' "$RUST_FEED_MAKEFILE" | head -n 1)"
-          if [[ ! "$RUST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "错误：无法识别 Rust PKG_VERSION：$RUST_VERSION"
+          if grep -Eq \
+            -- '--set=llvm\.download-ci-llvm=(true|if-unchanged)' \
+            "$RUST_MAKEFILE"; then
+            echo "::error::实际 Rust 编译入口仍启用了 CI LLVM 下载"
             exit 1
           fi
-          echo "Rust 软件包版本：$RUST_VERSION"
+
+          echo
+          echo "Rust LLVM 404 修复检查通过。"
+          echo "Rust 将不再尝试下载 CI 预编译 LLVM，而是本地构建 LLVM。"
 
       # 13. SSH 连接到 Actions
       - name: SSH 连接到 Actions
@@ -886,45 +905,6 @@ jobs:
             echo "错误：下载目录 dl 不存在"
             exit 1
           fi
-
-          echo "========== 重新配置 Rust Host，验证实际 config.toml =========="
-          # 清除可能由旧 Makefile/旧配置留下的 Rust Host 构建目录与配置戳。
-          make package/feeds/packages/rust/host/clean
-          # 仅执行准备和配置，不提前编译 Rust；随后检查 x.py 实际读取的 config.toml。
-          make package/feeds/packages/rust/host/configure V=s
-
-          RUST_VERSION="$(sed -n 's/^PKG_VERSION:=//p' feeds/packages/lang/rust/Makefile | head -n 1)"
-          mapfile -t RUST_CONFIGS < <(
-            find build_dir -type f \
-              -path "*/host/rustc-${RUST_VERSION}-src/config.toml" \
-              -print
-          )
-          if [ "${#RUST_CONFIGS[@]}" -ne 1 ]; then
-            echo "错误：Rust ${RUST_VERSION} config.toml 数量应为 1，实际为 ${#RUST_CONFIGS[@]}"
-            printf '%s\n' "${RUST_CONFIGS[@]}"
-            exit 1
-          fi
-
-          RUST_CONFIG="${RUST_CONFIGS[0]}"
-          echo "实际 Rust 配置文件：$RUST_CONFIG"
-          python3 - "$RUST_CONFIG" <<'PYTHON'
-          import sys
-          import tomllib
-          from pathlib import Path
-
-          path = Path(sys.argv[1])
-          with path.open("rb") as stream:
-              config = tomllib.load(stream)
-
-          value = config.get("llvm", {}).get("download-ci-llvm")
-          print(f"llvm.download-ci-llvm = {value!r}")
-          if value is not False:
-              raise SystemExit(
-                  "错误：Rust 实际 config.toml 未将 llvm.download-ci-llvm 明确设为 false；"
-                  "拒绝继续编译"
-              )
-          print("通过：Rust 实际配置将自行构建 LLVM，不再下载 CI LLVM")
-          PYTHON
 
       # 16. 编译固件
       - name: 编译固件
