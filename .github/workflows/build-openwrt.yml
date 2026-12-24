@@ -1,17 +1,12 @@
 #
 # https://github.com/P3TERX/Actions-OpenWrt
-#
-# File: .github/workflows/build-openwrt1.yml
-# Description: Build ImmortalWrt using GitHub Actions
-# https://github.com/lwb1978/OpenWrt-Actions
-#
 # Copyright (c) 2019-2024 P3TERX <https://p3terx.com>
 #
 # This is free software, licensed under the MIT License.
 # See /LICENSE for more information.
 #
 
-name: X64软路由-UEFI（含 NetBird）
+name: X64软路由-UEFI
 
 on:
   repository_dispatch:
