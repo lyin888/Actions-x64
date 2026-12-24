@@ -161,8 +161,8 @@ jobs:
           cd openwrt
           ./scripts/feeds update -a
 
-      # 9. 更新 Go 工具链和 Tailscale
-      - name: 更新 Go 工具链和 Tailscale
+      # 9. 更新 Go 工具链、Tailscale 和 NetBird
+      - name: 更新 Go 工具链、Tailscale 和 NetBird
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -174,6 +174,7 @@ jobs:
           TMP_DIR="$(mktemp -d)"
           STAGE_GO=""
           STAGE_TS=""
+          STAGE_NB=""
 
           cleanup() {
             rm -rf -- "$TMP_DIR"
@@ -184,6 +185,10 @@ jobs:
 
             if [ -n "$STAGE_TS" ]; then
               rm -rf -- "$STAGE_TS"
+            fi
+
+            if [ -n "$STAGE_NB" ]; then
+              rm -rf -- "$STAGE_NB"
             fi
           }
 
@@ -199,6 +204,7 @@ jobs:
           SRC="$TMP_DIR/packages"
           GO_SRC="$SRC/lang/golang"
           TS_SRC="$SRC/net/tailscale"
+          NB_SRC="$SRC/net/netbird"
 
           echo "========== 官方仓库提交记录 =========="
 
@@ -235,8 +241,18 @@ jobs:
 
           if [ "$GO_DEFAULT_VERSION" != "1.27" ] ||
              [ "$GO_MAJOR_MINOR" != "1.27" ] ||
-             [ "$GO_PATCH" != "3" ]; then
-            echo "错误：官方 Go 工具链不是预期的 1.27.3"
+             [ -z "$GO_PATCH" ]; then
+            echo "错误：官方 Go 工具链不是预期的 1.27.x 系列"
+            exit 1
+          fi
+
+          GO_MIN_SUPPORTED="1.27.3"
+          GO_FLOOR_CHECK="$(
+            printf '%s\n' "$GO_MIN_SUPPORTED" "$GO_ACTUAL_VERSION" \
+              | sort -V | head -n 1
+          )"
+          if [ "$GO_FLOOR_CHECK" != "$GO_MIN_SUPPORTED" ]; then
+            echo "错误：官方 Go 工具链 ($GO_ACTUAL_VERSION) 低于最低基线 $GO_MIN_SUPPORTED"
             exit 1
           fi
 
@@ -254,8 +270,6 @@ jobs:
               "$TS_SRC/Makefile" | head -n 1
           )"
 
-          # go.mod 属于 Tailscale 上游源码，不在 ImmortalWrt 的软件包 Makefile 目录中。
-          # 按 PKG_VERSION 获取与打包版本一致的上游 go.mod。
           curl -fsSL \
             "https://raw.githubusercontent.com/tailscale/tailscale/v${TS_VERSION}/go.mod" \
             -o "$TMP_DIR/tailscale.go.mod"
@@ -274,10 +288,10 @@ jobs:
 
           echo "Tailscale 版本：$TS_VERSION"
           echo "Tailscale 要求 Go：$TS_GO_REQUIRED"
-          echo "Tailscale JSON 依赖：$TS_JSON_VERSION"
+          echo "Tailscale JSON 依赖：${TS_JSON_VERSION:-未声明}"
 
-          if [ "$TS_VERSION" != "1.104.1" ]; then
-            echo "错误：Tailscale 版本不是预期的 1.104.1"
+          if [ -z "$TS_VERSION" ]; then
+            echo "错误：无法读取 Tailscale PKG_VERSION"
             exit 1
           fi
 
@@ -286,46 +300,91 @@ jobs:
             exit 1
           fi
 
-          if [ -z "$TS_GO_REQUIRED" ] || [ -z "$TS_JSON_VERSION" ]; then
-            echo "错误：无法读取 Tailscale go.mod 版本信息"
+          if [ -z "$TS_GO_REQUIRED" ]; then
+            echo "错误：无法读取 Tailscale go.mod 的 Go 版本要求"
             exit 1
           fi
 
-          # 确认 Go 1.27.3 满足 Tailscale go.mod 的最低版本要求
           GO_MIN_VERSION="$(
             printf '%s\n' "$GO_ACTUAL_VERSION" "$TS_GO_REQUIRED" \
               | sort -V | head -n 1
           )"
 
           if [ "$GO_MIN_VERSION" != "$TS_GO_REQUIRED" ]; then
-            echo "错误：Go 工具链低于 Tailscale 要求的版本"
+            echo "错误：Go 工具链 ($GO_ACTUAL_VERSION) 低于 Tailscale 要求的版本 ($TS_GO_REQUIRED)"
             exit 1
           fi
 
-          # 防止重新引入本次报错中的旧 JSON 依赖
           if [ "$TS_JSON_VERSION" = "v0.0.0-20250813024750-ebf49471dced" ]; then
             echo "错误：Tailscale 仍使用导致编译失败的旧 JSON 依赖"
             exit 1
+          fi
+
+          echo "========== 检查 NetBird =========="
+
+          test -f "$NB_SRC/Makefile"
+
+          NB_VERSION="$(
+            sed -n 's/^PKG_VERSION:=//p' \
+              "$NB_SRC/Makefile" | head -n 1
+          )"
+
+          NB_HASH="$(
+            sed -n 's/^PKG_HASH:=//p' \
+              "$NB_SRC/Makefile" | head -n 1
+          )"
+
+          if [ -z "$NB_VERSION" ]; then
+            echo "错误：无法读取 NetBird PKG_VERSION"
+            exit 1
+          fi
+
+          if [[ ! "$NB_HASH" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "错误：NetBird PKG_HASH 格式无效"
+            exit 1
+          fi
+
+          NB_GO_REQUIRED=""
+          if curl -fsSL \
+               "https://raw.githubusercontent.com/netbirdio/netbird/v${NB_VERSION}/go.mod" \
+               -o "$TMP_DIR/netbird.go.mod" && [ -s "$TMP_DIR/netbird.go.mod" ]; then
+            NB_GO_REQUIRED="$(
+              awk '$1 == "go" {print $2; exit}' \
+                "$TMP_DIR/netbird.go.mod"
+            )"
+          fi
+
+          echo "NetBird 版本：$NB_VERSION"
+          echo "NetBird 要求 Go：${NB_GO_REQUIRED:-未获取到 go.mod}"
+
+          if [ -n "$NB_GO_REQUIRED" ]; then
+            NB_GO_MIN_VERSION="$(
+              printf '%s\n' "$GO_ACTUAL_VERSION" "$NB_GO_REQUIRED" \
+                | sort -V | head -n 1
+            )"
+
+            if [ "$NB_GO_MIN_VERSION" != "$NB_GO_REQUIRED" ]; then
+              echo "错误：Go 工具链 ($GO_ACTUAL_VERSION) 低于 NetBird 要求的版本 ($NB_GO_REQUIRED)"
+              exit 1
+            fi
           fi
 
           echo "========== 准备替换目录 =========="
 
           mkdir -p feeds/packages/lang feeds/packages/net
 
-          STAGE_GO="$(
-            mktemp -d feeds/packages/lang/.golang-stage.XXXXXX
-          )"
-
-          STAGE_TS="$(
-            mktemp -d feeds/packages/net/.tailscale-stage.XXXXXX
-          )"
+          STAGE_GO="$(mktemp -d feeds/packages/lang/.golang-stage.XXXXXX)"
+          STAGE_TS="$(mktemp -d feeds/packages/net/.tailscale-stage.XXXXXX)"
+          STAGE_NB="$(mktemp -d feeds/packages/net/.netbird-stage.XXXXXX)"
 
           cp -a "$GO_SRC/." "$STAGE_GO/"
           cp -a "$TS_SRC/." "$STAGE_TS/"
+          cp -a "$NB_SRC/." "$STAGE_NB/"
 
           test -f "$STAGE_GO/golang-values.mk"
           test -f "$STAGE_GO/golang1.27/Makefile"
           test -f "$STAGE_TS/Makefile"
+          test -f "$STAGE_NB/Makefile"
 
           echo "========== 替换 Go 工具链 =========="
 
@@ -339,26 +398,26 @@ jobs:
           mv "$STAGE_TS" feeds/packages/net/tailscale
           STAGE_TS=""
 
+          echo "========== 替换 NetBird =========="
+
+          rm -rf feeds/packages/net/netbird
+          mv "$STAGE_NB" feeds/packages/net/netbird
+          STAGE_NB=""
+
           echo "========== 验证更新结果 =========="
 
-          grep '^GO_DEFAULT_VERSION:=' \
-            feeds/packages/lang/golang/golang-values.mk
-
-          grep -E '^GO_VERSION_MAJOR_MINOR:=|^GO_VERSION_PATCH:=' \
-            feeds/packages/lang/golang/golang1.27/Makefile
-
-          grep '^PKG_VERSION:=' \
-            feeds/packages/net/tailscale/Makefile
-
-          grep '^PKG_HASH:=' \
-            feeds/packages/net/tailscale/Makefile
-
+          grep '^GO_DEFAULT_VERSION:=' feeds/packages/lang/golang/golang-values.mk
+          grep -E '^GO_VERSION_MAJOR_MINOR:=|^GO_VERSION_PATCH:=' feeds/packages/lang/golang/golang1.27/Makefile
+          grep '^PKG_VERSION:=' feeds/packages/net/tailscale/Makefile
+          grep '^PKG_HASH:=' feeds/packages/net/tailscale/Makefile
+          grep '^PKG_VERSION:=' feeds/packages/net/netbird/Makefile
+          grep '^PKG_HASH:=' feeds/packages/net/netbird/Makefile
           grep '^go ' "$TMP_DIR/tailscale.go.mod"
+          if [ -s "$TMP_DIR/netbird.go.mod" ]; then
+            grep '^go ' "$TMP_DIR/netbird.go.mod"
+          fi
 
-          grep 'github.com/go-json-experiment/json' \
-            "$TMP_DIR/tailscale.go.mod"
-
-          echo "========== Go 和 Tailscale 更新完成 =========="
+          echo "========== Go、Tailscale 和 NetBird 更新完成 =========="
 
       # 10. 删除不需要的 feeds 软件包
       - name: 删除不需要的 feeds 软件包
