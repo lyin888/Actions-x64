@@ -1,4 +1,3 @@
-
 #
 # https://github.com/P3TERX/Actions-OpenWrt
 # https://github.com/lwb1978/OpenWrt-Actions
@@ -415,8 +414,6 @@ jobs:
 
           make package/feeds/packages/golang/host/clean V=s
 
-          # 清理旧版 Go host 安装目录。
-          # 防止旧 Go 1.26.8 被 PATH 优先调用。
           if [ -d staging_dir/hostpkg/lib ]; then
             find staging_dir/hostpkg/lib \
               -mindepth 1 \
@@ -429,7 +426,14 @@ jobs:
 
           echo "========== 编译 Go host =========="
 
-          make package/feeds/packages/golang/host/compile V=s
+          if ! make package/feeds/packages/golang/host/compile \
+            -j"$(nproc)" V=s; then
+
+            echo "多线程 Go host 编译失败，退回单线程"
+
+            make -j1 \
+              package/feeds/packages/golang/host/compile V=s
+          fi
 
           echo "========== 搜索实际 Go host 二进制 =========="
 
@@ -458,7 +462,6 @@ jobs:
 
           if [ -z "$GO_BIN" ]; then
             echo "错误：没有找到可用的 Go 1.27 host 二进制"
-            echo "========== hostpkg Go 文件列表 =========="
 
             find -L staging_dir/hostpkg \
               -type f \
@@ -485,7 +488,102 @@ jobs:
 
           echo "========== Go 1.27 host 编译成功 =========="
 
-      # 17. Xray-core 单独编译检查
+      # 17. 编译 OpenWrt host tools
+      - name: 编译 OpenWrt host 工具
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd openwrt
+
+          echo "========== 检查 OpenWrt host tools =========="
+
+          echo "========== 编译全部必要 host tools =========="
+
+          if ! make tools/install -j"$(nproc)" V=s; then
+            echo "多线程 host tools 编译失败，退回单线程"
+
+            make tools/install -j1 V=s
+          fi
+
+          echo "========== 检查 libdeflate-gzip =========="
+
+          LIBDEFLATE_GZIP="$PWD/staging_dir/host/bin/libdeflate-gzip"
+
+          if [ ! -x "$LIBDEFLATE_GZIP" ]; then
+            echo "警告：tools/install 后仍未找到 libdeflate-gzip"
+            echo "尝试强制重新构建 libdeflate"
+
+            make tools/libdeflate/clean V=s
+
+            make -j1 tools/libdeflate/compile V=s
+          fi
+
+          if [ ! -x "$LIBDEFLATE_GZIP" ]; then
+            echo "错误：libdeflate-gzip 仍然不存在"
+            echo "========== staging_dir/host/bin =========="
+
+            ls -lah staging_dir/host/bin || true
+
+            exit 1
+          fi
+
+          echo "========== libdeflate-gzip 文件信息 =========="
+
+          ls -lh "$LIBDEFLATE_GZIP"
+
+          file "$LIBDEFLATE_GZIP"
+
+          echo "========== 测试 gzip 解压功能 =========="
+
+          TMP_DIR="$(mktemp -d)"
+
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          printf 'ImmortalWrt libdeflate host tool test\n' \
+            > "$TMP_DIR/input.txt"
+
+          gzip -n -c "$TMP_DIR/input.txt" \
+            > "$TMP_DIR/input.txt.gz"
+
+          "$LIBDEFLATE_GZIP" -dc "$TMP_DIR/input.txt.gz" \
+            > "$TMP_DIR/output.txt"
+
+          cmp "$TMP_DIR/input.txt" "$TMP_DIR/output.txt"
+
+          echo "libdeflate-gzip 解压测试通过"
+
+          echo "========== OpenWrt host tools 编译完成 =========="
+
+      # 18. 单独编译 Lua host 依赖
+      - name: 单独编译 Lua host 依赖
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd openwrt
+
+          LIBDEFLATE_GZIP="$PWD/staging_dir/host/bin/libdeflate-gzip"
+
+          if [ ! -x "$LIBDEFLATE_GZIP" ]; then
+            echo "错误：缺少 libdeflate-gzip"
+            exit 1
+          fi
+
+          echo "========== 开始编译 Lua host =========="
+
+          if ! make -j"$(nproc)" \
+            package/utils/lua/host/compile V=s; then
+
+            echo "Lua host 多线程编译失败，退回单线程"
+
+            make -j1 \
+              package/utils/lua/host/compile V=s
+          fi
+
+          echo "========== Lua host 编译成功 =========="
+
+      # 19. Xray-core 单独编译检查
       - name: Xray-core 编译检查
         shell: bash
         run: |
@@ -493,17 +591,33 @@ jobs:
 
           cd openwrt
 
-          echo "========== 当前 Go host 版本 =========="
+          echo "========== 检查 Go host =========="
 
           "$GO_HOST_BIN" version
 
-          echo "========== 开始单独编译 Xray-core =========="
+          echo "========== 检查 libdeflate-gzip =========="
 
-          make package/feeds/passwall_packages/xray-core/compile V=s
+          test -x staging_dir/host/bin/libdeflate-gzip
+
+          echo "========== 开始编译 Xray-core =========="
+
+          if make \
+            package/feeds/passwall_packages/xray-core/compile \
+            -j"$(nproc)" V=s; then
+
+            echo "Xray-core 多线程编译成功"
+
+          else
+
+            echo "Xray-core 多线程编译失败，退回单线程"
+
+            make -j1 \
+              package/feeds/passwall_packages/xray-core/compile V=s
+          fi
 
           echo "========== Xray-core 编译成功 =========="
 
-      # 18. 下载 package
+      # 20. 下载 package
       - name: 下载 package
         id: package
         shell: bash
@@ -518,7 +632,7 @@ jobs:
 
           find dl -type f -size -1024c -print -delete
 
-      # 19. 编译固件
+      # 21. 编译固件
       - name: 编译固件
         id: compile
         shell: bash
@@ -569,14 +683,14 @@ jobs:
 
           echo "status=success" >> "$GITHUB_OUTPUT"
 
-      # 20. 检查空间使用情况
+      # 22. 检查空间使用情况
       - name: 检查空间使用情况
         if: always()
         shell: bash
         run: |
           df -hT
 
-      # 21. 上传 bin 目录
+      # 23. 上传 bin 目录
       - name: 上传 bin 目录
         uses: actions/upload-artifact@v4
         if: steps.compile.outputs.status == 'success' && env.UPLOAD_BIN_DIR == 'true'
@@ -584,7 +698,7 @@ jobs:
           name: OpenWrt_bin${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
           path: openwrt/bin
 
-      # 22. 整理文件
+      # 24. 整理文件
       - name: 整理文件
         id: organize
         if: success() && steps.compile.outputs.status == 'success' && env.UPLOAD_FIRMWARE == 'true'
@@ -599,7 +713,7 @@ jobs:
           echo "FIRMWARE=$PWD" >> "$GITHUB_ENV"
           echo "status=success" >> "$GITHUB_OUTPUT"
 
-      # 23. 上传固件目录
+      # 25. 上传固件目录
       - name: 上传固件目录
         uses: actions/upload-artifact@v4
         if: success() && steps.organize.outputs.status == 'success'
@@ -607,7 +721,7 @@ jobs:
           name: OpenWrt_firmware${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
           path: ${{ env.FIRMWARE }}
 
-      # 24. 生成发布标签
+      # 26. 生成发布标签
       - name: 生成发布标签
         id: tag
         if: success() && env.UPLOAD_RELEASE == 'true' && steps.organize.outputs.status == 'success'
@@ -621,7 +735,7 @@ jobs:
 
           echo "status=success" >> "$GITHUB_OUTPUT"
 
-      # 25. 上传固件并发布
+      # 27. 上传固件并发布
       - name: 上传固件并发布
         uses: softprops/action-gh-release@v2
         if: success() && steps.tag.outputs.status == 'success'
