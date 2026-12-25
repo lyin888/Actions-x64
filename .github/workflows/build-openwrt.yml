@@ -17,6 +17,8 @@ on:
         default: false
 
 env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
   REPO_URL: https://github.com/immortalwrt/immortalwrt.git
   REPO_BRANCH: v25.12.2
 
