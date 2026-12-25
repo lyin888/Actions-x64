@@ -1,9 +1,6 @@
 
 #
 # https://github.com/P3TERX/Actions-OpenWrt
-#
-# File: .github/workflows/openwrt-bulder.yml
-# Description: Build ImmortalWrt using GitHub Actions
 # https://github.com/lwb1978/OpenWrt-Actions
 #
 # Copyright (c) 2019-2024 P3TERX <https://p3terx.com>
@@ -46,7 +43,7 @@ jobs:
     steps:
       # 1. 检出工作流仓库
       - name: 检出仓库
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       # 2. 设置时区
       - name: 设置变量
