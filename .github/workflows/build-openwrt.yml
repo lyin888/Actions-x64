@@ -650,6 +650,38 @@ jobs:
 
           echo "========== Xray-core 编译成功 =========="
 
+      # 20.5 修复 Go 模块缓存（将 go-mod-cache 迁移到 tmp 目录并重新下载）
+      - name: 修复 Go 模块缓存
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd openwrt
+
+          # 将 go-mod-cache 设置到 tmp 目录，避免与 dl 目录冲突
+          export GOMODCACHE="/mnt/workdir/openwrt/tmp/go-mod-cache"
+          mkdir -p "$GOMODCACHE"
+
+          echo "========== 进入 netbird 源码目录 =========="
+          NETBIRD_DIR="feeds/packages/net/netbird"
+          if [ ! -d "$NETBIRD_DIR" ]; then
+            echo "错误：找不到 netbird 源码目录 $NETBIRD_DIR"
+            exit 1
+          fi
+
+          cd "$NETBIRD_DIR"
+
+          echo "========== 下载 netbird 所需的 Go 模块 =========="
+          # 使用 Go host 工具链下载模块到新的缓存
+          "$GO_HOST_BIN" mod download
+
+          echo "========== 验证缓存目录 =========="
+          ls -la "$GOMODCACHE" | head -20
+
+          # 将新的 GOMODCACHE 路径写入 GITHUB_ENV，供后续步骤使用
+          echo "GOMODCACHE=$GOMODCACHE" >> "$GITHUB_ENV"
+          echo "========== Go 模块缓存修复完成 =========="
+
       # 21. 下载 package
       - name: 下载 package
         id: package
