@@ -1,8 +1,12 @@
 #
 # https://github.com/P3TERX/Actions-OpenWrt
+# https://github.com/lwb1978/OpenWrt-Actions
+#
 # Copyright (c) 2019-2024 P3TERX
+#
 # This is free software, licensed under the MIT License.
 # See /LICENSE for more information.
+#
 
 name: X64软路由-UEFI
 
@@ -650,38 +654,6 @@ jobs:
 
           echo "========== Xray-core 编译成功 =========="
 
-      # 20.5 修复 Go 模块缓存（将 go-mod-cache 迁移到 tmp 目录并重新下载）
-      - name: 修复 Go 模块缓存
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          cd openwrt
-
-          # 将 go-mod-cache 设置到 tmp 目录，避免与 dl 目录冲突
-          export GOMODCACHE="/mnt/workdir/openwrt/tmp/go-mod-cache"
-          mkdir -p "$GOMODCACHE"
-
-          echo "========== 进入 netbird 源码目录 =========="
-          NETBIRD_DIR="feeds/packages/net/netbird"
-          if [ ! -d "$NETBIRD_DIR" ]; then
-            echo "错误：找不到 netbird 源码目录 $NETBIRD_DIR"
-            exit 1
-          fi
-
-          cd "$NETBIRD_DIR"
-
-          echo "========== 下载 netbird 所需的 Go 模块 =========="
-          # 使用 Go host 工具链下载模块到新的缓存
-          "$GO_HOST_BIN" mod download
-
-          echo "========== 验证缓存目录 =========="
-          ls -la "$GOMODCACHE" | head -20
-
-          # 将新的 GOMODCACHE 路径写入 GITHUB_ENV，供后续步骤使用
-          echo "GOMODCACHE=$GOMODCACHE" >> "$GITHUB_ENV"
-          echo "========== Go 模块缓存修复完成 =========="
-
       # 21. 下载 package
       - name: 下载 package
         id: package
@@ -693,9 +665,109 @@ jobs:
 
           make download -j8
 
-          echo "========== 检查异常小文件 =========="
+          echo "========== 检查异常小文件（排除 dl/go-mod-cache） =========="
 
-          find dl -type f -size -1024c -print -delete
+          find dl \
+            -path 'dl/go-mod-cache' -prune -o \
+            -type f -size -1024c -print0 | while IFS= read -r -d '' f; do
+              echo "删除异常小文件: $f"
+              rm -f "$f"
+            done
+
+      # 21.5 修复 netbird 的 dl/go-mod-cache
+      - name: 修复 netbird Go 模块缓存
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd /mnt/workdir/openwrt
+
+          GO_BIN_ABS="$(realpath "$GO_HOST_BIN")"
+          echo "Go 二进制绝对路径: $GO_BIN_ABS"
+          "$GO_BIN_ABS" version
+
+          if [ ! -d package/feeds/packages/netbird ]; then
+            echo "错误：package/feeds/packages/netbird 不存在"
+            ls -la package/feeds/packages | head -50 || true
+            exit 1
+          fi
+
+          echo "========== 解压 netbird 源码 =========="
+          make package/feeds/packages/netbird/prepare V=s
+
+          NETBIRD_BUILD_DIR="$(find build_dir -maxdepth 4 -type d -name 'netbird-*' 2>/dev/null | head -n1)"
+          if [ -z "$NETBIRD_BUILD_DIR" ]; then
+            echo "错误：找不到 netbird build_dir"
+            find build_dir -maxdepth 3 -type d -name 'netbird-*' 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "netbird build_dir: $NETBIRD_BUILD_DIR"
+
+          if [ ! -f "$NETBIRD_BUILD_DIR/go.mod" ]; then
+            echo "错误：$NETBIRD_BUILD_DIR/go.mod 不存在"
+            ls -la "$NETBIRD_BUILD_DIR" || true
+            exit 1
+          fi
+
+          GOMODCACHE_DIR="/mnt/workdir/openwrt/dl/go-mod-cache"
+          mkdir -p "$GOMODCACHE_DIR"
+
+          echo "========== 清理 dl/go-mod-cache 中损坏的模块解压目录（保留 cache/download） =========="
+          find "$GOMODCACHE_DIR" \
+            -mindepth 1 -maxdepth 1 -type d ! -name 'cache' \
+            -exec rm -rf {} + || true
+
+          REQUIRED_FILES=(
+            "github.com/wlynxg/anet@v0.0.5/android_api_level.go"
+            "github.com/google/uuid@v1.6.0/doc.go"
+            "github.com/vishvananda/netns@v0.0.5/doc.go"
+            "github.com/google/gopacket@v1.1.19/layers/stp.go"
+            "github.com/jackpal/go-nat-pmp@v1.0.2/recorder.go"
+            "github.com/koron/go-ssdp@v0.0.4/internal/ssdplog/ssdplog.go"
+            "github.com/huin/goupnp@v1.2.0/dcps/internetgateway1/gen.go"
+            "github.com/huin/goupnp@v1.2.0/dcps/internetgateway2/gen.go"
+          )
+
+          check_required_files() {
+            local missing=0
+            local f
+            for f in "${REQUIRED_FILES[@]}"; do
+              if [ ! -f "$GOMODCACHE_DIR/$f" ]; then
+                echo "缺失: $f"
+                missing=1
+              fi
+            done
+            return "$missing"
+          }
+
+          cd "$NETBIRD_BUILD_DIR"
+
+          echo "========== 重新下载 netbird Go 模块到 dl/go-mod-cache =========="
+          GOTOOLCHAIN=local \
+          GOMODCACHE="$GOMODCACHE_DIR" \
+          GOPROXY="https://proxy.golang.org,https://goproxy.cn,direct" \
+          GOSUMDB="off" \
+          "$GO_BIN_ABS" mod download -x
+
+          if ! check_required_files; then
+            echo "首次下载后仍有缺失，彻底清理 go-mod-cache 并重试"
+            rm -rf "$GOMODCACHE_DIR"
+            mkdir -p "$GOMODCACHE_DIR"
+            cd "$NETBIRD_BUILD_DIR"
+            GOTOOLCHAIN=local \
+            GOMODCACHE="$GOMODCACHE_DIR" \
+            GOPROXY="https://proxy.golang.org,https://goproxy.cn,direct" \
+            GOSUMDB="off" \
+            "$GO_BIN_ABS" mod download -x
+          fi
+
+          if ! check_required_files; then
+            echo "错误：netbird Go 模块仍不完整"
+            exit 1
+          fi
+
+          echo "========== netbird Go 模块缓存修复完成 =========="
 
       # 22. 编译固件
       - name: 编译固件
