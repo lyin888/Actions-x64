@@ -769,7 +769,43 @@ jobs:
 
           echo "========== netbird Go 模块缓存修复完成 =========="
 
-      # 21.6 单独编译 tailscale（禁用 jsonv2 实验）
+      # 21.6 先构建内核（target/linux），为 tailscale 提供 .config 和 modules.builtin
+      - name: 先构建内核（target/linux）
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd /mnt/workdir/openwrt
+
+          echo "========== 构建内核（target/linux） =========="
+
+          if ! make target/linux/install -j"$(nproc)" V=s; then
+            echo "多线程 target/linux 构建失败，退回单线程"
+            make target/linux/install -j1 V=s
+          fi
+
+          echo "========== 检查内核 .config 和 modules.builtin =========="
+
+          LINUX_DIR="$(find build_dir/target-*/linux-* -maxdepth 2 -type d -name 'linux-*' 2>/dev/null | head -n1)"
+          if [ -z "$LINUX_DIR" ]; then
+            echo "错误：找不到内核构建目录"
+            exit 1
+          fi
+
+          if [ ! -f "$LINUX_DIR/.config" ]; then
+            echo "错误：内核 .config 仍然不存在: $LINUX_DIR/.config"
+            exit 1
+          fi
+
+          if [ ! -f "$LINUX_DIR/modules.builtin" ]; then
+            echo "警告：modules.builtin 不存在，可能内核配置中未启用内置模块"
+          else
+            echo "modules.builtin 已生成: $LINUX_DIR/modules.builtin"
+          fi
+
+          echo "========== 内核构建完成 =========="
+
+      # 21.7 单独编译 tailscale
       - name: 单独编译 tailscale
         shell: bash
         run: |
@@ -777,14 +813,14 @@ jobs:
 
           cd /mnt/workdir/openwrt
 
-          echo "========== 单独编译 tailscale（GOEXPERIMENT=none） =========="
+          echo "========== 单独编译 tailscale =========="
 
-          if ! GOEXPERIMENT=none make package/feeds/packages/tailscale/compile \
+          if ! make package/feeds/packages/tailscale/compile \
             -j"$(nproc)" V=s; then
 
             echo "多线程 tailscale 编译失败，退回单线程"
 
-            GOEXPERIMENT=none make -j1 \
+            make -j1 \
               package/feeds/packages/tailscale/compile V=s
           fi
 
