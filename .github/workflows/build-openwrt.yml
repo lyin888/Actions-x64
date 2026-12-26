@@ -21,7 +21,7 @@ on:
         default: false
 
 env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
   REPO_URL: https://github.com/immortalwrt/immortalwrt.git
   REPO_BRANCH: v25.12.2
@@ -585,76 +585,7 @@ jobs:
 
           echo "========== Lua host 编译成功 =========="
 
-      # 19. 安装 target toolchain，修复 libgcc_s.so.* 缺失
-      - name: 安装 target toolchain
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          cd openwrt
-
-          echo "========== 安装 target toolchain =========="
-
-          if ! make toolchain/install -j"$(nproc)" V=s; then
-            echo "多线程 toolchain 安装失败，退回单线程"
-            make toolchain/install -j1 V=s
-          fi
-
-          echo "========== 检查 libgcc_s.so.* =========="
-
-          LIBGCC_FILE="$(find staging_dir/toolchain-*/lib -name 'libgcc_s.so.*' 2>/dev/null | head -n1 || true)"
-
-          if [ -z "$LIBGCC_FILE" ]; then
-            echo "警告：toolchain/install 后仍未找到 libgcc_s.so.*，执行清理后单线程重装"
-            make toolchain/clean V=s
-            make toolchain/install -j1 V=s
-            LIBGCC_FILE="$(find staging_dir/toolchain-*/lib -name 'libgcc_s.so.*' 2>/dev/null | head -n1 || true)"
-          fi
-
-          if [ -z "$LIBGCC_FILE" ]; then
-            echo "错误：清理重装后仍未找到 libgcc_s.so.*"
-            find staging_dir/toolchain-*/lib -maxdepth 2 -type f 2>/dev/null || true
-            exit 1
-          fi
-
-          echo "libgcc_s 文件已就绪：$LIBGCC_FILE"
-          echo "========== target toolchain 安装完成 =========="
-
-      # 20. Xray-core 单独编译检查
-      - name: Xray-core 编译检查
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          cd openwrt
-
-          echo "========== 检查 Go host =========="
-
-          "$GO_HOST_BIN" version
-
-          echo "========== 检查 libdeflate-gzip =========="
-
-          test -x staging_dir/host/bin/libdeflate-gzip
-
-          echo "========== 开始编译 Xray-core =========="
-
-          if make \
-            package/feeds/passwall_packages/xray-core/compile \
-            -j"$(nproc)" V=s; then
-
-            echo "Xray-core 多线程编译成功"
-
-          else
-
-            echo "Xray-core 多线程编译失败，退回单线程"
-
-            make -j1 \
-              package/feeds/passwall_packages/xray-core/compile V=s
-          fi
-
-          echo "========== Xray-core 编译成功 =========="
-
-      # 21. 下载 package
+      # 19. 下载 package
       - name: 下载 package
         id: package
         shell: bash
@@ -674,7 +605,7 @@ jobs:
               rm -f "$f"
             done
 
-      # 21.5 修复 netbird 的 dl/go-mod-cache
+      # 20. 修复 netbird 的 dl/go-mod-cache
       - name: 修复 netbird Go 模块缓存
         shell: bash
         run: |
@@ -713,10 +644,22 @@ jobs:
           GOMODCACHE_DIR="/mnt/workdir/openwrt/dl/go-mod-cache"
           mkdir -p "$GOMODCACHE_DIR"
 
-          echo "========== 清理 dl/go-mod-cache 中损坏的模块解压目录（保留 cache/download） =========="
-          find "$GOMODCACHE_DIR" \
-            -mindepth 1 -maxdepth 1 -type d ! -name 'cache' \
-            -exec rm -rf {} + || true
+          echo "========== 只清理 netbird 报错涉及的模块目录 =========="
+
+          BAD_MODULES=(
+            "github.com/wlynxg/anet@v0.0.5"
+            "github.com/google/uuid@v1.6.0"
+            "github.com/vishvananda/netns@v0.0.5"
+            "github.com/google/gopacket@v1.1.19"
+            "github.com/jackpal/go-nat-pmp@v1.0.2"
+            "github.com/koron/go-ssdp@v0.0.4"
+            "github.com/huin/goupnp@v1.2.0"
+          )
+
+          for m in "${BAD_MODULES[@]}"; do
+            chmod -R u+w "$GOMODCACHE_DIR/$m" 2>/dev/null || true
+            rm -rf "$GOMODCACHE_DIR/$m"
+          done
 
           REQUIRED_FILES=(
             "github.com/wlynxg/anet@v0.0.5/android_api_level.go"
@@ -748,18 +691,20 @@ jobs:
           GOMODCACHE="$GOMODCACHE_DIR" \
           GOPROXY="https://proxy.golang.org,https://goproxy.cn,direct" \
           GOSUMDB="off" \
-          "$GO_BIN_ABS" mod download -x
+          "$GO_BIN_ABS" mod download -x -modcacherw
 
           if ! check_required_files; then
-            echo "首次下载后仍有缺失，彻底清理 go-mod-cache 并重试"
-            rm -rf "$GOMODCACHE_DIR"
-            mkdir -p "$GOMODCACHE_DIR"
+            echo "首次下载后仍有缺失，清理 netbird 相关模块目录并重试"
+            for m in "${BAD_MODULES[@]}"; do
+              chmod -R u+w "$GOMODCACHE_DIR/$m" 2>/dev/null || true
+              rm -rf "$GOMODCACHE_DIR/$m"
+            done
             cd "$NETBIRD_BUILD_DIR"
             GOTOOLCHAIN=local \
             GOMODCACHE="$GOMODCACHE_DIR" \
             GOPROXY="https://proxy.golang.org,https://goproxy.cn,direct" \
             GOSUMDB="off" \
-            "$GO_BIN_ABS" mod download -x
+            "$GO_BIN_ABS" mod download -x -modcacherw
           fi
 
           if ! check_required_files; then
@@ -769,62 +714,101 @@ jobs:
 
           echo "========== netbird Go 模块缓存修复完成 =========="
 
-      # 21.6 先构建内核（target/linux），为 tailscale 提供 .config 和 modules.builtin
-      - name: 先构建内核（target/linux）
+      # 21. 为 tailscale 注入 GOEXPERIMENT=jsonv2 并提前验证
+      - name: 验证 tailscale 的 jsonv2 兼容性
         shell: bash
         run: |
           set -Eeuo pipefail
 
           cd /mnt/workdir/openwrt
 
-          echo "========== 构建内核（target/linux） =========="
+          GO_BIN_ABS="$(realpath "$GO_HOST_BIN")"
+          echo "Go 二进制绝对路径: $GO_BIN_ABS"
+          "$GO_BIN_ABS" version
 
-          if ! make target/linux/install -j"$(nproc)" V=s; then
-            echo "多线程 target/linux 构建失败，退回单线程"
-            make target/linux/install -j1 V=s
-          fi
-
-          echo "========== 检查内核 .config 和 modules.builtin =========="
-
-          LINUX_DIR="$(find build_dir/target-*/linux-* -maxdepth 2 -type d -name 'linux-*' 2>/dev/null | head -n1)"
-          if [ -z "$LINUX_DIR" ]; then
-            echo "错误：找不到内核构建目录"
+          TAILSCALE_MAKEFILE="feeds/packages/net/tailscale/Makefile"
+          if [ ! -f "$TAILSCALE_MAKEFILE" ]; then
+            echo "错误：找不到 tailscale Makefile: $TAILSCALE_MAKEFILE"
             exit 1
           fi
 
-          if [ ! -f "$LINUX_DIR/.config" ]; then
-            echo "错误：内核 .config 仍然不存在: $LINUX_DIR/.config"
-            exit 1
-          fi
+          echo "========== 给 tailscale Makefile 注入 GOEXPERIMENT=jsonv2 =========="
 
-          if [ ! -f "$LINUX_DIR/modules.builtin" ]; then
-            echo "警告：modules.builtin 不存在，可能内核配置中未启用内置模块"
+          if grep -Eq '^[[:space:]]*export[[:space:]]+GOEXPERIMENT[[:space:]]*:?=' "$TAILSCALE_MAKEFILE"; then
+            echo "tailscale Makefile 已存在 GOEXPERIMENT 定义"
+            grep -n 'GOEXPERIMENT' "$TAILSCALE_MAKEFILE"
+            if ! grep -Eq '^[[:space:]]*export[[:space:]]+GOEXPERIMENT[[:space:]]*:?=[[:space:]]*jsonv2([[:space:]]|$)' "$TAILSCALE_MAKEFILE"; then
+              echo "错误：已有 GOEXPERIMENT 定义但不是 jsonv2"
+              exit 1
+            fi
           else
-            echo "modules.builtin 已生成: $LINUX_DIR/modules.builtin"
+            sed -i '1i export GOEXPERIMENT := jsonv2' "$TAILSCALE_MAKEFILE"
           fi
 
-          echo "========== 内核构建完成 =========="
+          echo "--- tailscale Makefile 前 5 行 ---"
+          head -n 5 "$TAILSCALE_MAKEFILE"
 
-      # 21.7 单独编译 tailscale
-      - name: 单独编译 tailscale
-        shell: bash
-        run: |
-          set -Eeuo pipefail
+          echo "========== 验证 Go 1.27 是否接受 jsonv2 实验 =========="
 
-          cd /mnt/workdir/openwrt
+          GOEXPERIMENT_ACTUAL="$(GOEXPERIMENT=jsonv2 "$GO_BIN_ABS" env GOEXPERIMENT)"
+          echo "GOEXPERIMENT=$GOEXPERIMENT_ACTUAL"
 
-          echo "========== 单独编译 tailscale =========="
+          case "$GOEXPERIMENT_ACTUAL" in
+            *jsonv2*) ;;
+            *)
+              echo "错误：当前 Go 1.27 不接受 GOEXPERIMENT=jsonv2"
+              exit 1
+              ;;
+          esac
 
-          if ! make package/feeds/packages/tailscale/compile \
-            -j"$(nproc)" V=s; then
+          echo "========== 解压 tailscale 源码 =========="
+          make package/feeds/packages/tailscale/prepare V=s
 
-            echo "多线程 tailscale 编译失败，退回单线程"
-
-            make -j1 \
-              package/feeds/packages/tailscale/compile V=s
+          TAILSCALE_BUILD_DIR="$(find build_dir -maxdepth 4 -type d -name 'tailscale-*' 2>/dev/null | head -n1)"
+          if [ -z "$TAILSCALE_BUILD_DIR" ]; then
+            echo "错误：找不到 tailscale build_dir"
+            find build_dir -maxdepth 3 -type d -name 'tailscale-*' 2>/dev/null || true
+            exit 1
           fi
 
-          echo "========== tailscale 单独编译成功 =========="
+          echo "tailscale build_dir: $TAILSCALE_BUILD_DIR"
+
+          if [ ! -f "$TAILSCALE_BUILD_DIR/go.mod" ]; then
+            echo "错误：$TAILSCALE_BUILD_DIR/go.mod 不存在"
+            ls -la "$TAILSCALE_BUILD_DIR" || true
+            exit 1
+          fi
+
+          GOMODCACHE_DIR="/mnt/workdir/openwrt/dl/go-mod-cache"
+          mkdir -p "$GOMODCACHE_DIR"
+
+          echo "========== 清理 go-json-experiment/json 模块缓存 =========="
+          if [ -d "$GOMODCACHE_DIR/github.com/go-json-experiment" ]; then
+            chmod -R u+w "$GOMODCACHE_DIR/github.com/go-json-experiment" 2>/dev/null || true
+            find "$GOMODCACHE_DIR/github.com/go-json-experiment" \
+              -maxdepth 1 -type d -name 'json@*' \
+              -exec rm -rf {} + 2>/dev/null || true
+          fi
+
+          cd "$TAILSCALE_BUILD_DIR"
+
+          echo "========== 下载 tailscale 全部 Go 模块 =========="
+          GOEXPERIMENT=jsonv2 \
+          GOMODCACHE="$GOMODCACHE_DIR" \
+          GOTOOLCHAIN=local \
+          GOPROXY="https://proxy.golang.org,https://goproxy.cn,direct" \
+          GOSUMDB="off" \
+          "$GO_BIN_ABS" mod download -x -modcacherw
+
+          echo "========== 试编译 go-json-experiment/json =========="
+          GOEXPERIMENT=jsonv2 \
+          GOMODCACHE="$GOMODCACHE_DIR" \
+          GOTOOLCHAIN=local \
+          GOPROXY="https://proxy.golang.org,https://goproxy.cn,direct" \
+          GOSUMDB="off" \
+          "$GO_BIN_ABS" build -mod=readonly github.com/go-json-experiment/json
+
+          echo "========== tailscale jsonv2 兼容性验证通过 =========="
 
       # 22. 编译固件
       - name: 编译固件
@@ -840,6 +824,10 @@ jobs:
           "$GO_HOST_BIN" version
 
           echo "Go feed commit: $GO_FEED_COMMIT"
+
+          echo "========== 检查 tailscale GOEXPERIMENT 注入 =========="
+
+          grep -n 'GOEXPERIMENT' feeds/packages/net/tailscale/Makefile || true
 
           echo "========== 开始编译 =========="
 
