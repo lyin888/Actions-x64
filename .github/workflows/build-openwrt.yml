@@ -1,8 +1,7 @@
+
 #
 # https://github.com/P3TERX/Actions-OpenWrt
-# https://github.com/lwb1978/OpenWrt-Actions
-#
-# Copyright (c) 2019-2024 P3TERX
+# Copyright (c) 2019-2024 P3TERX <https://p3terx.com>
 #
 # This is free software, licensed under the MIT License.
 # See /LICENSE for more information.
@@ -21,25 +20,15 @@ on:
         default: false
 
 env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
-
   REPO_URL: https://github.com/immortalwrt/immortalwrt.git
-  REPO_BRANCH: v25.12.2
-
+  REPO_BRANCH: master
   FEEDS_CONF: feeds.conf.default
   CONFIG_FILE: .config
   DIY_P1_SH: diy-part1.sh
   DIY_P2_SH: diy-part2.sh
-
-  # Go 1.27 工具链
-  GO_FEED_URL: https://github.com/sbwml/packages_lang_golang.git
-  GO_FEED_BRANCH: 27.x
-  GO_REQUIRED_MINOR: "1.27"
-
   UPLOAD_BIN_DIR: true
   UPLOAD_FIRMWARE: true
   UPLOAD_RELEASE: true
-
   TZ: Asia/Shanghai
 
 jobs:
@@ -50,10 +39,9 @@ jobs:
       contents: write
 
     steps:
-
       # 1. 检出工作流仓库
       - name: 检出仓库
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # 2. 设置时区
       - name: 设置变量
@@ -67,25 +55,20 @@ jobs:
       - name: 检查服务器性能
         shell: bash
         run: |
-          set -Eeuo pipefail
-
           echo -e "\e[1;32m警告⚠\e[0m"
           echo -e "\e[1;32m分配的服务器性能有限，若选择的插件过多，务必注意CPU性能！\e[0m"
           echo -e "\e[1;32m已知CPU型号（降序）：6975P-C，6973P-C，9V74，8573C，7763，8370C，8272CL，8171M，E5-2673 \n\e[0m"
 
           echo -e "--------------------------\e[1;32mCPU信息\e[0m--------------------------"
-
           CPU_SOCKETS="$(awk -F: '/^physical id[[:space:]]*:/ {
             gsub(/^[ \t]+/, "", $2)
             print $2
           }' /proc/cpuinfo | sort -u | wc -l)"
-
           echo -e "\e[1;32mCPU物理插槽数量：\e[0m$CPU_SOCKETS"
           echo -e "\e[1;32mCPU型号:\e[0m $(grep 'model name' /proc/cpuinfo | head -1 | cut -d: -f2)"
           echo -e "\e[1;32m可用逻辑线程:\e[0m $(nproc) \n"
 
           echo -e "--------------------------\e[1;32m内存信息\e[0m--------------------------"
-
           if command -v lshw >/dev/null 2>&1; then
             sudo lshw -short -C memory | grep GiB || true
           else
@@ -97,7 +80,6 @@ jobs:
           df -hT
 
           echo -e "--------------------------\e[1;32m操作系统\e[0m--------------------------"
-
           if [ -f /etc/os-release ]; then
             grep PRETTY_NAME /etc/os-release
           else
@@ -122,16 +104,14 @@ jobs:
           set -Eeuo pipefail
 
           sudo -E apt-get -qq update
-
           sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
-
           sudo -E apt-get -qq autoremove --purge
           sudo -E apt-get -qq clean
 
           sudo mkdir -p /mnt/workdir
           sudo chown "$USER:$(id -gn)" /mnt/workdir
 
-      # 6. 克隆 ImmortalWrt 源码
+      # 6. 克隆源代码
       - name: 克隆源代码
         working-directory: /mnt/workdir
         shell: bash
@@ -150,9 +130,6 @@ jobs:
 
           ln -sfn /mnt/workdir/openwrt "$GITHUB_WORKSPACE/openwrt"
 
-          echo "========== ImmortalWrt 源码版本 =========="
-          git -C openwrt log -1 --oneline
-
       # 7. 加载自定义 feeds
       - name: 加载自定义 feeds
         shell: bash
@@ -167,25 +144,17 @@ jobs:
           chmod +x "$DIY_P1_SH"
 
           cd openwrt
-
           ls -al
 
           "$GITHUB_WORKSPACE/$DIY_P1_SH"
-
-          echo "========== feeds.conf.default =========="
-          cat feeds.conf.default
 
       # 8. 更新 feeds
       - name: 更新 feeds
         shell: bash
         run: |
           set -Eeuo pipefail
-
           cd openwrt
-
           ./scripts/feeds update -a
-
-          echo "========== feeds 更新完成 =========="
 
       # 9. 删除不需要的 feeds 软件包
       - name: 删除不需要的 feeds 软件包
@@ -196,102 +165,14 @@ jobs:
           cd openwrt
 
           echo "========== 删除 LuCI 软件包 =========="
-
-          rm -rf \
-            feeds/luci/applications/luci-app-appfilter \
-            feeds/luci/applications/luci-app-rtp2httpd \
-            feeds/luci/applications/luci-app-tailscale-community
+          rm -rf feeds/luci/applications/luci-app-{appfilter,rtp2httpd,luci-app-tailscale-community}
 
           echo "========== 删除不需要的网络软件包 =========="
-
-          rm -rf \
-            feeds/packages/net/chinadns-ng \
-            feeds/packages/net/dns2socks \
-            feeds/packages/net/geoview \
-            feeds/packages/net/hysteria \
-            feeds/packages/net/ipt2socks \
-            feeds/packages/net/microsocks \
-            feeds/packages/net/naiveproxy \
-            feeds/packages/net/open-app-filter \
-            feeds/packages/net/rtp2httpd \
-            feeds/packages/net/shadow-tls \
-            feeds/packages/net/shadowsocks-rust \
-            feeds/packages/net/shadowsocksr-libev \
-            feeds/packages/net/simple-obfs \
-            feeds/packages/net/sing-box \
-            feeds/packages/net/tcping \
-            feeds/packages/net/v2ray-geodata \
-            feeds/packages/net/v2ray-plugin \
-            feeds/packages/net/xray-core \
-            feeds/packages/net/xray-plugin
+          rm -rf feeds/packages/net/{open-app-filter,rtp2httpd}
 
           echo "软件包源目录清理完成"
 
-      # 10. 替换 Go 1.27 工具链
-      - name: 替换 Go 1.27 工具链
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          cd openwrt
-
-          echo "========== 原 Go feed 信息 =========="
-
-          if [ -f feeds/packages/lang/golang/Makefile ]; then
-            grep -E 'GO_VERSION_MAJOR_MINOR|GO_VERSION_PATCH' \
-              feeds/packages/lang/golang/Makefile || true
-          fi
-
-          echo "========== 下载 Go 1.27 feed =========="
-
-          rm -rf feeds/packages/lang/golang
-
-          git clone \
-            --depth 1 \
-            --single-branch \
-            --branch "$GO_FEED_BRANCH" \
-            "$GO_FEED_URL" \
-            feeds/packages/lang/golang
-
-          echo "========== Go feed 提交信息 =========="
-
-          GO_FEED_COMMIT="$(git -C feeds/packages/lang/golang rev-parse HEAD)"
-
-          echo "Go feed branch: $GO_FEED_BRANCH"
-          echo "Go feed commit: $GO_FEED_COMMIT"
-
-          echo "GO_FEED_COMMIT=$GO_FEED_COMMIT" >> "$GITHUB_ENV"
-
-          echo "========== 检查 Go 版本定义 =========="
-
-          GO_MAKEFILE="feeds/packages/lang/golang/golang/Makefile"
-
-          if [ ! -f "$GO_MAKEFILE" ]; then
-            echo "错误：找不到 Go Makefile：$GO_MAKEFILE"
-            exit 1
-          fi
-
-          GO_MAJOR_MINOR="$(sed -n 's/^GO_VERSION_MAJOR_MINOR:=//p' "$GO_MAKEFILE" | head -n1)"
-          GO_PATCH="$(sed -n 's/^GO_VERSION_PATCH:=//p' "$GO_MAKEFILE" | head -n1)"
-
-          if [ -z "$GO_MAJOR_MINOR" ]; then
-            echo "错误：无法读取 GO_VERSION_MAJOR_MINOR"
-            exit 1
-          fi
-
-          echo "Go 主版本：$GO_MAJOR_MINOR"
-          echo "Go 补丁版本：$GO_PATCH"
-
-          if [ "$GO_MAJOR_MINOR" != "$GO_REQUIRED_MINOR" ]; then
-            echo "错误：Go feed 版本不符合要求"
-            echo "要求：$GO_REQUIRED_MINOR"
-            echo "实际：$GO_MAJOR_MINOR"
-            exit 1
-          fi
-
-          echo "========== Go feed 检查通过 =========="
-
-      # 11. 重建所有 feeds 索引
+      # 10. 重建所有 feeds 索引
       - name: 重建所有 feeds 索引
         shell: bash
         run: |
@@ -300,59 +181,29 @@ jobs:
           cd openwrt
 
           echo "========== 重新扫描全部 feeds =========="
-
           ./scripts/feeds update -i
 
           echo "========== 检查 feeds 索引 =========="
-
           while IFS= read -r feed; do
             [ -n "$feed" ] || continue
-
             if [ ! -s "feeds/${feed}.index" ]; then
               echo "错误：${feed} feed 索引不存在或为空"
               exit 1
             fi
-
             echo "检查通过：${feed}"
-
           done < <(./scripts/feeds list -n)
 
           echo "全部 feeds 索引重建成功"
 
-      # 12. 安装 feeds
+      # 11. 安装 feeds
       - name: 安装 feeds
         shell: bash
         run: |
           set -Eeuo pipefail
-
           cd openwrt
-
           ./scripts/feeds install -a
 
-          echo "========== 检查 Go 软件包 =========="
-
-          if [ ! -f package/feeds/packages/golang/Makefile ]; then
-            echo "错误：Go 软件包没有正确安装"
-            exit 1
-          fi
-
-          echo "Go 软件包安装成功"
-
-          echo "========== 检查 Xray-core 软件包 =========="
-
-          if [ ! -f package/feeds/passwall_packages/xray-core/Makefile ]; then
-            echo "错误：没有找到 PassWall Xray-core 软件包"
-            exit 1
-          fi
-
-          echo "Xray-core 软件包存在"
-
-          echo "========== 检查 Xray Go 依赖 =========="
-
-          grep -n 'golang/host' \
-            package/feeds/passwall_packages/xray-core/Makefile
-
-      # 13. SSH 连接到 Actions
+      # 12. SSH 连接到 Actions
       - name: SSH 连接到 Actions
         uses: P3TERX/ssh2actions@v1.0.0
         if: |
@@ -362,7 +213,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
 
-      # 14. 加载自定义配置
+      # 13. 加载自定义配置
       - name: 加载自定义配置
         shell: bash
         run: |
@@ -380,212 +231,9 @@ jobs:
           chmod +x "$DIY_P2_SH"
 
           cd openwrt
-
           "$GITHUB_WORKSPACE/$DIY_P2_SH"
 
-      # 15. 生成编译配置
-      - name: 生成编译配置
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          cd openwrt
-
-          make defconfig
-
-          echo "========== 配置生成完成 =========="
-
-          echo "========== 检查 Go 配置 =========="
-
-          grep -E 'CONFIG_PACKAGE_golang|CONFIG_PACKAGE_golang-src' \
-            .config || true
-
-          echo "========== 检查 Xray 配置 =========="
-
-          grep -E 'CONFIG_PACKAGE_xray-core' .config || true
-
-      # 16. 清理并编译 Go 1.27 host 工具链
-      - name: 编译 Go 1.27 host 工具链
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          cd openwrt
-
-          echo "========== 清理旧 Go host 工具链 =========="
-
-          make package/feeds/packages/golang/host/clean V=s
-
-          if [ -d staging_dir/hostpkg/lib ]; then
-            find staging_dir/hostpkg/lib \
-              -mindepth 1 \
-              -maxdepth 1 \
-              -type d \
-              \( -name 'go-*' -o -name 'go-cross' \) \
-              -print \
-              -exec rm -rf {} +
-          fi
-
-          echo "========== 编译 Go host =========="
-
-          if ! make package/feeds/packages/golang/host/compile \
-            -j"$(nproc)" V=s; then
-
-            echo "多线程 Go host 编译失败，退回单线程"
-
-            make -j1 \
-              package/feeds/packages/golang/host/compile V=s
-          fi
-
-          echo "========== 搜索实际 Go host 二进制 =========="
-
-          GO_BIN=""
-
-          while IFS= read -r candidate; do
-            [ -n "$candidate" ] || continue
-
-            if [ -x "$candidate" ]; then
-              candidate_version="$("$candidate" version 2>/dev/null || true)"
-
-              echo "$candidate_version"
-
-              if [[ "$candidate_version" =~ go1\.27\. ]]; then
-                GO_BIN="$candidate"
-                break
-              fi
-            fi
-
-          done < <(
-            find -L staging_dir/hostpkg \
-              -type f \
-              -path '*/bin/go' \
-              -print
-          )
-
-          if [ -z "$GO_BIN" ]; then
-            echo "错误：没有找到可用的 Go 1.27 host 二进制"
-
-            find -L staging_dir/hostpkg \
-              -type f \
-              -path '*/bin/go' \
-              -print
-
-            exit 1
-          fi
-
-          echo "========== Go host 验证 =========="
-
-          echo "Go 二进制：$GO_BIN"
-
-          "$GO_BIN" version
-
-          GO_ACTUAL_VERSION="$("$GO_BIN" version)"
-
-          if [[ ! "$GO_ACTUAL_VERSION" =~ go1\.27\. ]]; then
-            echo "错误：实际 Go 版本不是 1.27"
-            exit 1
-          fi
-
-          echo "GO_HOST_BIN=$GO_BIN" >> "$GITHUB_ENV"
-
-          echo "========== Go 1.27 host 编译成功 =========="
-
-      # 17. 编译 OpenWrt host tools
-      - name: 编译 OpenWrt host 工具
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          cd openwrt
-
-          echo "========== 检查 OpenWrt host tools =========="
-
-          echo "========== 编译全部必要 host tools =========="
-
-          if ! make tools/install -j"$(nproc)" V=s; then
-            echo "多线程 host tools 编译失败，退回单线程"
-
-            make tools/install -j1 V=s
-          fi
-
-          echo "========== 检查 libdeflate-gzip =========="
-
-          LIBDEFLATE_GZIP="$PWD/staging_dir/host/bin/libdeflate-gzip"
-
-          if [ ! -x "$LIBDEFLATE_GZIP" ]; then
-            echo "警告：tools/install 后仍未找到 libdeflate-gzip"
-            echo "尝试强制重新构建 libdeflate"
-
-            make tools/libdeflate/clean V=s
-
-            make -j1 tools/libdeflate/compile V=s
-          fi
-
-          if [ ! -x "$LIBDEFLATE_GZIP" ]; then
-            echo "错误：libdeflate-gzip 仍然不存在"
-            echo "========== staging_dir/host/bin =========="
-
-            ls -lah staging_dir/host/bin || true
-
-            exit 1
-          fi
-
-          echo "========== libdeflate-gzip 文件信息 =========="
-
-          ls -lh "$LIBDEFLATE_GZIP"
-
-          file "$LIBDEFLATE_GZIP"
-
-          echo "========== 测试 gzip 解压功能 =========="
-
-          TMP_DIR="$(mktemp -d)"
-
-          trap 'rm -rf "$TMP_DIR"' EXIT
-
-          printf 'ImmortalWrt libdeflate host tool test\n' \
-            > "$TMP_DIR/input.txt"
-
-          gzip -n -c "$TMP_DIR/input.txt" \
-            > "$TMP_DIR/input.txt.gz"
-
-          "$LIBDEFLATE_GZIP" -dc "$TMP_DIR/input.txt.gz" \
-            > "$TMP_DIR/output.txt"
-
-          cmp "$TMP_DIR/input.txt" "$TMP_DIR/output.txt"
-
-          echo "libdeflate-gzip 解压测试通过"
-
-          echo "========== OpenWrt host tools 编译完成 =========="
-
-      # 18. 单独编译 Lua host 依赖
-      - name: 单独编译 Lua host 依赖
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          cd openwrt
-
-          LIBDEFLATE_GZIP="$PWD/staging_dir/host/bin/libdeflate-gzip"
-
-          if [ ! -x "$LIBDEFLATE_GZIP" ]; then
-            echo "错误：缺少 libdeflate-gzip"
-            exit 1
-          fi
-
-          echo "========== 开始编译 Lua host =========="
-
-          if ! make -j"$(nproc)" \
-            package/utils/lua/host/compile V=s; then
-
-            echo "Lua host 多线程编译失败，退回单线程"
-
-            make -j1 \
-              package/utils/lua/host/compile V=s
-          fi
-
-          echo "========== Lua host 编译成功 =========="
-
-      # 19. 下载 package
+      # 14. 下载 package
       - name: 下载 package
         id: package
         shell: bash
@@ -594,223 +242,13 @@ jobs:
 
           cd openwrt
 
+          make defconfig
           make download -j8
 
-          echo "========== 检查异常小文件（排除 dl/go-mod-cache） =========="
+          echo "========== 检查异常小文件 =========="
+          find dl -type f -size -1024c -print -delete
 
-          find dl \
-            -path 'dl/go-mod-cache' -prune -o \
-            -type f -size -1024c -print0 | while IFS= read -r -d '' f; do
-              echo "删除异常小文件: $f"
-              rm -f "$f"
-            done
-
-      # 20. 修复 netbird 的 dl/go-mod-cache
-      - name: 修复 netbird Go 模块缓存
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          cd /mnt/workdir/openwrt
-
-          GO_BIN_ABS="$(realpath "$GO_HOST_BIN")"
-          echo "Go 二进制绝对路径: $GO_BIN_ABS"
-          "$GO_BIN_ABS" version
-
-          if [ ! -d package/feeds/packages/netbird ]; then
-            echo "错误：package/feeds/packages/netbird 不存在"
-            ls -la package/feeds/packages | head -50 || true
-            exit 1
-          fi
-
-          echo "========== 解压 netbird 源码 =========="
-          make package/feeds/packages/netbird/prepare V=s
-
-          NETBIRD_BUILD_DIR="$(find build_dir -maxdepth 4 -type d -name 'netbird-*' 2>/dev/null | head -n1)"
-          if [ -z "$NETBIRD_BUILD_DIR" ]; then
-            echo "错误：找不到 netbird build_dir"
-            find build_dir -maxdepth 3 -type d -name 'netbird-*' 2>/dev/null || true
-            exit 1
-          fi
-
-          echo "netbird build_dir: $NETBIRD_BUILD_DIR"
-
-          if [ ! -f "$NETBIRD_BUILD_DIR/go.mod" ]; then
-            echo "错误：$NETBIRD_BUILD_DIR/go.mod 不存在"
-            ls -la "$NETBIRD_BUILD_DIR" || true
-            exit 1
-          fi
-
-          GOMODCACHE_DIR="/mnt/workdir/openwrt/dl/go-mod-cache"
-          mkdir -p "$GOMODCACHE_DIR"
-
-          echo "========== 只清理 netbird 报错涉及的模块目录 =========="
-
-          BAD_MODULES=(
-            "github.com/wlynxg/anet@v0.0.5"
-            "github.com/google/uuid@v1.6.0"
-            "github.com/vishvananda/netns@v0.0.5"
-            "github.com/google/gopacket@v1.1.19"
-            "github.com/jackpal/go-nat-pmp@v1.0.2"
-            "github.com/koron/go-ssdp@v0.0.4"
-            "github.com/huin/goupnp@v1.2.0"
-          )
-
-          for m in "${BAD_MODULES[@]}"; do
-            chmod -R u+w "$GOMODCACHE_DIR/$m" 2>/dev/null || true
-            rm -rf "$GOMODCACHE_DIR/$m"
-          done
-
-          REQUIRED_FILES=(
-            "github.com/wlynxg/anet@v0.0.5/android_api_level.go"
-            "github.com/google/uuid@v1.6.0/doc.go"
-            "github.com/vishvananda/netns@v0.0.5/doc.go"
-            "github.com/google/gopacket@v1.1.19/layers/stp.go"
-            "github.com/jackpal/go-nat-pmp@v1.0.2/recorder.go"
-            "github.com/koron/go-ssdp@v0.0.4/internal/ssdplog/ssdplog.go"
-            "github.com/huin/goupnp@v1.2.0/dcps/internetgateway1/gen.go"
-            "github.com/huin/goupnp@v1.2.0/dcps/internetgateway2/gen.go"
-          )
-
-          check_required_files() {
-            local missing=0
-            local f
-            for f in "${REQUIRED_FILES[@]}"; do
-              if [ ! -f "$GOMODCACHE_DIR/$f" ]; then
-                echo "缺失: $f"
-                missing=1
-              fi
-            done
-            return "$missing"
-          }
-
-          cd "$NETBIRD_BUILD_DIR"
-
-          echo "========== 重新下载 netbird Go 模块到 dl/go-mod-cache =========="
-          GOTOOLCHAIN=local \
-          GOMODCACHE="$GOMODCACHE_DIR" \
-          GOPROXY="https://proxy.golang.org,https://goproxy.cn,direct" \
-          GOSUMDB="off" \
-          "$GO_BIN_ABS" mod download -x -modcacherw
-
-          if ! check_required_files; then
-            echo "首次下载后仍有缺失，清理 netbird 相关模块目录并重试"
-            for m in "${BAD_MODULES[@]}"; do
-              chmod -R u+w "$GOMODCACHE_DIR/$m" 2>/dev/null || true
-              rm -rf "$GOMODCACHE_DIR/$m"
-            done
-            cd "$NETBIRD_BUILD_DIR"
-            GOTOOLCHAIN=local \
-            GOMODCACHE="$GOMODCACHE_DIR" \
-            GOPROXY="https://proxy.golang.org,https://goproxy.cn,direct" \
-            GOSUMDB="off" \
-            "$GO_BIN_ABS" mod download -x -modcacherw
-          fi
-
-          if ! check_required_files; then
-            echo "错误：netbird Go 模块仍不完整"
-            exit 1
-          fi
-
-          echo "========== netbird Go 模块缓存修复完成 =========="
-
-      # 21. 为 tailscale 注入 GOEXPERIMENT=jsonv2 并提前验证
-      - name: 验证 tailscale 的 jsonv2 兼容性
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          cd /mnt/workdir/openwrt
-
-          GO_BIN_ABS="$(realpath "$GO_HOST_BIN")"
-          echo "Go 二进制绝对路径: $GO_BIN_ABS"
-          "$GO_BIN_ABS" version
-
-          TAILSCALE_MAKEFILE="feeds/packages/net/tailscale/Makefile"
-          if [ ! -f "$TAILSCALE_MAKEFILE" ]; then
-            echo "错误：找不到 tailscale Makefile: $TAILSCALE_MAKEFILE"
-            exit 1
-          fi
-
-          echo "========== 给 tailscale Makefile 注入 GOEXPERIMENT=jsonv2 =========="
-
-          if grep -Eq '^[[:space:]]*export[[:space:]]+GOEXPERIMENT[[:space:]]*:?=' "$TAILSCALE_MAKEFILE"; then
-            echo "tailscale Makefile 已存在 GOEXPERIMENT 定义"
-            grep -n 'GOEXPERIMENT' "$TAILSCALE_MAKEFILE"
-            if ! grep -Eq '^[[:space:]]*export[[:space:]]+GOEXPERIMENT[[:space:]]*:?=[[:space:]]*jsonv2([[:space:]]|$)' "$TAILSCALE_MAKEFILE"; then
-              echo "错误：已有 GOEXPERIMENT 定义但不是 jsonv2"
-              exit 1
-            fi
-          else
-            sed -i '1i export GOEXPERIMENT := jsonv2' "$TAILSCALE_MAKEFILE"
-          fi
-
-          echo "--- tailscale Makefile 前 5 行 ---"
-          head -n 5 "$TAILSCALE_MAKEFILE"
-
-          echo "========== 验证 Go 1.27 是否接受 jsonv2 实验 =========="
-
-          GOEXPERIMENT_ACTUAL="$(GOEXPERIMENT=jsonv2 "$GO_BIN_ABS" env GOEXPERIMENT)"
-          echo "GOEXPERIMENT=$GOEXPERIMENT_ACTUAL"
-
-          case "$GOEXPERIMENT_ACTUAL" in
-            *jsonv2*) ;;
-            *)
-              echo "错误：当前 Go 1.27 不接受 GOEXPERIMENT=jsonv2"
-              exit 1
-              ;;
-          esac
-
-          echo "========== 解压 tailscale 源码 =========="
-          make package/feeds/packages/tailscale/prepare V=s
-
-          TAILSCALE_BUILD_DIR="$(find build_dir -maxdepth 4 -type d -name 'tailscale-*' 2>/dev/null | head -n1)"
-          if [ -z "$TAILSCALE_BUILD_DIR" ]; then
-            echo "错误：找不到 tailscale build_dir"
-            find build_dir -maxdepth 3 -type d -name 'tailscale-*' 2>/dev/null || true
-            exit 1
-          fi
-
-          echo "tailscale build_dir: $TAILSCALE_BUILD_DIR"
-
-          if [ ! -f "$TAILSCALE_BUILD_DIR/go.mod" ]; then
-            echo "错误：$TAILSCALE_BUILD_DIR/go.mod 不存在"
-            ls -la "$TAILSCALE_BUILD_DIR" || true
-            exit 1
-          fi
-
-          GOMODCACHE_DIR="/mnt/workdir/openwrt/dl/go-mod-cache"
-          mkdir -p "$GOMODCACHE_DIR"
-
-          echo "========== 清理 go-json-experiment/json 模块缓存 =========="
-          if [ -d "$GOMODCACHE_DIR/github.com/go-json-experiment" ]; then
-            chmod -R u+w "$GOMODCACHE_DIR/github.com/go-json-experiment" 2>/dev/null || true
-            find "$GOMODCACHE_DIR/github.com/go-json-experiment" \
-              -maxdepth 1 -type d -name 'json@*' \
-              -exec rm -rf {} + 2>/dev/null || true
-          fi
-
-          cd "$TAILSCALE_BUILD_DIR"
-
-          echo "========== 下载 tailscale 全部 Go 模块 =========="
-          GOEXPERIMENT=jsonv2 \
-          GOMODCACHE="$GOMODCACHE_DIR" \
-          GOTOOLCHAIN=local \
-          GOPROXY="https://proxy.golang.org,https://goproxy.cn,direct" \
-          GOSUMDB="off" \
-          "$GO_BIN_ABS" mod download -x -modcacherw
-
-          echo "========== 试编译 go-json-experiment/json =========="
-          GOEXPERIMENT=jsonv2 \
-          GOMODCACHE="$GOMODCACHE_DIR" \
-          GOTOOLCHAIN=local \
-          GOPROXY="https://proxy.golang.org,https://goproxy.cn,direct" \
-          GOSUMDB="off" \
-          "$GO_BIN_ABS" build -mod=readonly github.com/go-json-experiment/json
-
-          echo "========== tailscale jsonv2 兼容性验证通过 =========="
-
-      # 22. 编译固件
+      # 15. 编译固件
       - name: 编译固件
         id: compile
         shell: bash
@@ -819,18 +257,7 @@ jobs:
 
           cd openwrt
 
-          echo "========== 编译环境检查 =========="
-
-          "$GO_HOST_BIN" version
-
-          echo "Go feed commit: $GO_FEED_COMMIT"
-
-          echo "========== 检查 tailscale GOEXPERIMENT 注入 =========="
-
-          grep -n 'GOEXPERIMENT' feeds/packages/net/tailscale/Makefile || true
-
           echo "========== 开始编译 =========="
-
           echo "$(nproc) thread compile"
 
           if make -j"$(nproc)"; then
@@ -863,24 +290,25 @@ jobs:
 
           echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> "$GITHUB_ENV"
 
+          # 编译和设备配置检查全部成功后，最后写入成功标记
           echo "status=success" >> "$GITHUB_OUTPUT"
 
-      # 23. 检查空间使用情况
+      # 16. 检查空间使用情况
       - name: 检查空间使用情况
         if: always()
         shell: bash
         run: |
           df -hT
 
-      # 24. 上传 bin 目录
+      # 17. 上传 bin 目录
       - name: 上传 bin 目录
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         if: steps.compile.outputs.status == 'success' && env.UPLOAD_BIN_DIR == 'true'
         with:
           name: OpenWrt_bin${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
           path: openwrt/bin
 
-      # 25. 整理文件
+      # 18. 整理文件
       - name: 整理文件
         id: organize
         if: success() && steps.compile.outputs.status == 'success' && env.UPLOAD_FIRMWARE == 'true'
@@ -895,15 +323,15 @@ jobs:
           echo "FIRMWARE=$PWD" >> "$GITHUB_ENV"
           echo "status=success" >> "$GITHUB_OUTPUT"
 
-      # 26. 上传固件目录
+      # 19. 上传固件目录
       - name: 上传固件目录
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         if: success() && steps.organize.outputs.status == 'success'
         with:
           name: OpenWrt_firmware${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
           path: ${{ env.FIRMWARE }}
 
-      # 27. 生成发布标签
+      # 20. 生成发布标签
       - name: 生成发布标签
         id: tag
         if: success() && env.UPLOAD_RELEASE == 'true' && steps.organize.outputs.status == 'success'
@@ -917,9 +345,9 @@ jobs:
 
           echo "status=success" >> "$GITHUB_OUTPUT"
 
-      # 28. 上传固件并发布
+      # 21. 上传固件并发布
       - name: 上传固件并发布
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         if: success() && steps.tag.outputs.status == 'success'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
