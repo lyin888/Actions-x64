@@ -769,6 +769,27 @@ jobs:
 
           echo "========== netbird Go 模块缓存修复完成 =========="
 
+      # 21.6 单独编译 tailscale（禁用 jsonv2 实验）
+      - name: 单独编译 tailscale
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          cd /mnt/workdir/openwrt
+
+          echo "========== 单独编译 tailscale（GOEXPERIMENT=none） =========="
+
+          if ! GOEXPERIMENT=none make package/feeds/packages/tailscale/compile \
+            -j"$(nproc)" V=s; then
+
+            echo "多线程 tailscale 编译失败，退回单线程"
+
+            GOEXPERIMENT=none make -j1 \
+              package/feeds/packages/tailscale/compile V=s
+          fi
+
+          echo "========== tailscale 单独编译成功 =========="
+
       # 22. 编译固件
       - name: 编译固件
         id: compile
