@@ -21,7 +21,7 @@ on:
 
 env:
   REPO_URL: https://github.com/immortalwrt/immortalwrt.git
-  REPO_BRANCH: v25.12.2
+  REPO_BRANCH: v25.12.3
   FEEDS_CONF: feeds.conf.default
   CONFIG_FILE: .config
   DIY_P1_SH: diy-part1.sh
@@ -165,7 +165,7 @@ jobs:
           cd openwrt
 
           echo "========== 删除 LuCI 软件包 =========="
-          rm -rf feeds/luci/applications/luci-app-{appfilter,rtp2httpd,luci-app-tailscale-community}
+          rm -rf feeds/luci/applications/luci-app-{appfilter,rtp2httpd}
 
           echo "========== 删除不需要的网络软件包 =========="
           rm -rf feeds/packages/net/{open-app-filter,rtp2httpd}
